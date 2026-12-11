@@ -79,8 +79,8 @@ const FX = {
     tone('triangle', hz(48), 0, t + 4.05, 0.7, 0.3);
   },
 };
-function play(name, delay) { if (!on || !ensure() || ctx.state !== 'running' || !FX[name]) return; FX[name](ctx.currentTime + (delay || 0)); }
-function kick() { if (on && ensure()) startMusic(); }
+function play(name, delay) { if (!on || D.hidden || !ensure() || ctx.state !== 'running' || !FX[name]) return; FX[name](ctx.currentTime + (delay || 0)); }
+function kick() { if (on && !D.hidden && ensure()) startMusic(); }
 // the sound switch, pinned to the bottom-right corner of the page
 const old = D.getElementById('zib-sound'); if (old) old.remove();
 const btn = D.createElement('button'); btn.id = 'zib-sound';
@@ -92,6 +92,13 @@ btn.onclick = e => { e.stopPropagation(); on = !on; store.setItem('zibSound', on
 D.body.appendChild(btn); label();
 // any click on the page starts the music (browsers only allow sound after a click) and makes a blip
 D.addEventListener('pointerdown', e => { if (e.target === btn) return; kick(); if (e.target.closest && e.target.closest('button')) play('blip'); }, true);
+// pause all sound while the page is not on screen (another tab, a minimized window), resume on return
+function onVisibility() {
+  if (!ctx) return;
+  if (D.hidden) ctx.suspend(); else if (on) ctx.resume();
+}
+D.addEventListener('visibilitychange', onVisibility);
+try { if (W.top !== W) W.top.document.addEventListener('visibilitychange', onVisibility); } catch (e) {}
 return { play, kick, once(key, name, delay) { if (key === last) return; last = key; play(name, delay); } };
 """
 
