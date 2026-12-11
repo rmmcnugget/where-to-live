@@ -389,6 +389,7 @@ def how_it_works(counties):
     have = {k: int(counties[FACTORS[k]["col"]].notna().sum()) for k in ("rent", "jobs", "edu")}
     have["weather"] = int(counties[TEMP_COLS].notna().all(axis=1).sum())
     all3 = int(counties[[FACTORS[k]["col"] for k in ("rent", "jobs", "edu")]].notna().all(axis=1).sum())
+    all4 = int(counties[[FACTORS[k]["col"] for k in ("rent", "jobs", "edu")] + TEMP_COLS].notna().all(axis=1).sum())
     pr = counties[counties["state"] == "PR"]
     extreme = counties[counties["job_growth_pct"].abs() > 50]
     top_job = counties.loc[counties["job_growth_pct"].idxmax()]
@@ -499,7 +500,8 @@ Its fit score is (3 × {b['score_rent']:.1f} + 2 × {b['score_jobs']:.1f} + 1 ×
 - **Rent covers only {have['rent']:,} of {n:,} counties.** Zillow publishes a typical rent only where it
   has enough rental listings, mostly larger markets. Any ranking that uses rent leaves out every other
   county, which is why many rural counties never appear. {all3:,} counties have rent, job growth and
-  education all filled in.
+  education all filled in, and {all4:,} also have weather, so a visitor who weights all five factors is
+  ranked on {all4:,} counties.
 - **Counties with a blank are left out**, not given a score of zero. Education is blank for
   {n - have['edu']:,} counties and job growth for {n - have['jobs']:,}. The {len(pr)} Puerto Rico
   municipios have no rent or education values, so they appear only when neither factor is weighted.
@@ -891,7 +893,7 @@ else:
         sv = states.head(m_states).iloc[::-1]
         colors = ["#FFD166" if s_ == state else "#7CFF6B" for s_ in sv["state"]]
         fig = go.Figure()
-        fig.add_bar(y=sv["state"], x=sv["fit"], orientation="h", marker_color=colors, name="Best county's fit",
+        fig.add_bar(y=sv["state"], x=sv["fit"], orientation="h", marker_color=colors, name="Best county's fit score",
                     customdata=np.stack([sv["place"], sv["rank"].astype(str)], axis=-1),
                     hovertemplate="%{y}: best county %{customdata[0]} (#%{customdata[1]}), fit %{x:.1f}<extra></extra>")
         fig.add_scatter(y=sv["state"], x=sv["avg_fit"], mode="markers", name="Average fit of its ranked counties",
@@ -920,9 +922,9 @@ else:
                 "state_rank": st.column_config.NumberColumn("State rank", format="%d"),
                 "state": st.column_config.TextColumn("State"),
                 "place": st.column_config.TextColumn("Best county"),
-                "fit": st.column_config.NumberColumn("Best county's fit", format="%.1f"),
+                "fit": st.column_config.NumberColumn("Best county's fit (0 to 100)", format="%.1f"),
                 "rank": st.column_config.NumberColumn("Its national rank", format="%d"),
-                "avg_fit": st.column_config.NumberColumn("Average fit", format="%.1f"),
+                "avg_fit": st.column_config.NumberColumn("Average fit of its counties (0 to 100)", format="%.1f"),
                 "counties": st.column_config.NumberColumn("Ranked counties", format="%d"),
             },
         )
@@ -959,8 +961,8 @@ else:
             st.info("You picked the same county twice. Choose a different second county.")
         else:
             m1, m2 = st.columns(2)
-            m1.metric(f"{a_name} · fit score (rank #{a['rank']:,} of {len(pool):,})", f"{a['fit']:.1f}")
-            m2.metric(f"{b_name} · fit score (rank #{b['rank']:,} of {len(pool):,})", f"{b['fit']:.1f}")
+            m1.metric(f"{a_name} · fit score, 0 to 100 (rank #{a['rank']:,} of {len(pool):,})", f"{a['fit']:.1f}")
+            m2.metric(f"{b_name} · fit score, 0 to 100 (rank #{b['rank']:,} of {len(pool):,})", f"{b['fit']:.1f}")
 
             rows, wins = [], {a_name: 0, b_name: 0}
             for key in keys:
@@ -984,7 +986,7 @@ else:
             )
             st.write("")
             st.dataframe(
-                pd.DataFrame(rows, columns=["Factor", "Your weight", a_name, b_name, "Better when", "Winner"]),
+                pd.DataFrame(rows, columns=["Factor", "Your weight (points)", a_name, b_name, "Better when", "Winner"]),
                 hide_index=True, width="stretch",
             )
             st.caption("Each row is one factor: its weight from your answers, both counties' actual values, "
@@ -1109,7 +1111,7 @@ else:
             zmin=float(pool["fit"].min()), zmax=float(pool["fit"].max()),
             colorscale=[[0, "#0B2A14"], [0.5, "#2F7A2A"], [1, "#B6FF9E"]], marker_line_color="#05060F",
             marker_line_width=0.3, customdata=custom, name="Ranked counties",
-            colorbar=dict(title=dict(text="Fit score"), thickness=12, len=0.55, x=1.0),
+            colorbar=dict(title=dict(text="Fit score<br>(0 to 100)"), thickness=12, len=0.55, x=1.0),
             hovertemplate=("<b>%{customdata[0]}</b><br>Rank #%{customdata[1]} · fit score %{z:.1f}"
                            "<br>Rent: %{customdata[2]}<br>Job growth: %{customdata[3]}"
                            "<br>Some college: %{customdata[4]}<br>Comfortable months: %{customdata[5]}<extra></extra>"),
