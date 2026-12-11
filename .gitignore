@@ -1,0 +1,15 @@
+# Never upload these (capstone rules)
+data_raw/
+notes/
+.venv/
+output/
+CLAUD.md/
+
+# Local tool settings
+.claude/
+__pycache__/
+*.pyc
+
+# Secrets, just in case
+.env
+.streamlit/secrets.toml
