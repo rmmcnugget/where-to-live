@@ -16,7 +16,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from ui_fx import console_strip, story_intro, ufo_meter
+from ui_fx import console_strip, podium, story_intro, ufo_meter
 
 DATA = Path(__file__).parent / "data" / "county_table.csv"
 GEO = Path(__file__).parent / "data" / "counties_geo.json"
@@ -126,6 +126,12 @@ h3 { color: #C9A8FF; font-size: 0.95rem !important; }
   color: #CDEFD0; font-size: 1.3rem; box-shadow: 6px 6px 0 #7CFF6B33;
 }
 .transmission b { color: #7CFF6B; }
+.verdict { border: 4px solid #FFD166; background: #0F1633; padding: 1rem 1.2rem; font-size: 1.45rem; color: #E4F5E6;
+  animation: beamin 0.6s steps(6), glow 2.4s ease-in-out infinite; }
+.verdict b { color: #FFD166; }
+.verdict .facts { margin-top: 0.4rem; font-size: 1.2rem; color: #8C93B8; }
+@keyframes glow { 0%, 100% { box-shadow: 6px 6px 0 #FFD16633, 0 0 8px #FFD16633; }
+  50% { box-shadow: 6px 6px 0 #FFD16655, 0 0 26px #FFD16688; } }
 .tag { font-family: 'Press Start 2P', monospace; font-size: 0.6rem; letter-spacing: 0.15em; color: #C9A8FF; margin-bottom: -0.4rem; }
 
 /* quiz */
@@ -301,6 +307,15 @@ def clicked_location(event):
     return p.get("location") or p.get("id")
 
 
+MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
+# Census Bureau regions, by state postal code
+REGIONS = {
+    "Northeast": ["CT", "ME", "MA", "NH", "RI", "VT", "NJ", "NY", "PA"],
+    "Midwest": ["IL", "IN", "MI", "OH", "WI", "IA", "KS", "MN", "MO", "NE", "ND", "SD"],
+    "South": ["DE", "DC", "FL", "GA", "MD", "NC", "SC", "VA", "WV", "AL", "KY", "MS", "TN", "AR", "LA", "OK", "TX"],
+    "West": ["AZ", "CO", "ID", "MT", "NV", "NM", "UT", "WY", "AK", "CA", "HI", "OR", "WA"],
+    "Puerto Rico": ["PR"],
+}
 FACTOR_COLORS = {"rent": "#7CFF6B", "jobs": "#C9A8FF", "edu": "#4FD1FF", "family": "#FFB86B"}
 
 
@@ -350,6 +365,7 @@ def how_it_works(counties):
     offered = {k: sum(any(f == k for _, f in q["answers"]) for q in choice_qs) for k in FACTORS}
     no_family = [q for q in QUESTIONS if not q.get("family")]
     wx, rh = load_weather(), load_rent_history()
+    ct = counties[counties["state"] == "CT"]
     wx_missing = counties[~counties["fips"].isin(wx["fips"])]["state"].value_counts()
 
     st.subheader("How this works")
@@ -372,6 +388,8 @@ factor below was downloaded from its source and joined to that list by the 5-dig
          "family's county, in miles", "closer", "Census Bureau county gazetteer, 2025", f"{n:,}"],
     ], columns=["Factor", "What it measures", "Better when", "Source and date", "Counties with a value"])
     st.dataframe(table, hide_index=True, width="stretch")
+    st.caption("One row per factor: what it measures, which direction counts as better, where and when the "
+               "data came from, and how many of the counties have a value for it.")
     st.markdown(
         f"""
 **Extra data on the comparison and map tabs** (shown for comparison only; it does not change the fit score):
@@ -399,6 +417,12 @@ three kinds, and each gives points to factors:
 A factor's **weight is the total of its points** from all three kinds, and its share of the fit score is
 its points divided by all your points. A factor with 0 points is left out of the ranking. The results
 screen shows every factor's points, split into choices, ranking and importance, and its share.
+
+**How the ranking tab filters and ranks states.** The region and state menus only narrow the list you
+see; they never change any county's fit score or national rank. Regions are the Census Bureau's four
+regions (Northeast, Midwest, South, West), plus Puerto Rico. A **state's rank** is set by its single best
+county's fit score, because a visitor only needs one place to live; the chart and table also show the
+average fit across the state's ranked counties.
 
 **How the fit score is computed.**
 1. Keep only the counties that have a value on every factor with a weight above 0.
@@ -451,8 +475,11 @@ Its fit score is (3 × {b['score_rent']:.1f} + 2 × {b['score_jobs']:.1f} + 1 ×
 - **Weather is missing for {n - len(wx):,} counties:** {", ".join(f"{st_} ({c})" for st_, c in wx_missing.items())}.
   NOAA does not cover Puerto Rico and still reports Connecticut by its 8 old counties, which do not match
   the 9 planning regions in the 2025 codes.
-- **Connecticut** uses its 9 planning regions as county equivalents in the 2025 codes; all three
-  sources report values for them.
+- **Connecticut** uses its 9 planning regions as county equivalents in the 2025 codes. Zillow and USDA
+  still report Connecticut by its 8 old counties, which do not line up with the new regions, so its rent
+  values ({ct['rent_sep2026'].notna().sum()} of 9) and job growth values ({ct['job_growth_pct'].notna().sum()} of 9)
+  are blank and Connecticut is left out of any ranking that uses rent or job growth. Education covers
+  {ct['some_college_pct'].notna().sum()} of 9.
 """
     )
 
@@ -515,7 +542,7 @@ elif step == 0:
             if loc and loc != mc:
                 st.session_state.map_county = loc
                 st.rerun()
-        st.iframe(console_strip(msg), height=150)
+        st.iframe(console_strip(msg, sound="lock" if mc else ("scan" if ms else None)), height=150)
 
     if mc:
         st.markdown(f'<div class="lock">◎ TARGET: {row["county"].upper()}, {row["state"]}</div>',
@@ -655,7 +682,32 @@ else:
 
     # ----- ranking -----
     with tab_rank:
-        left, right = st.columns([1, 1.6], gap="large")
+        best = pool.iloc[0]
+        order = sorted(active, key=lambda k: best[f"score_{k}"], reverse=True)
+        strong = order[0]
+        beat_line = ""
+        if len(pool) > 1:
+            second = pool.iloc[1]
+            beat_line = (f" It edges out #2, {second['place']}, by {best['fit'] - second['fit']:.1f} "
+                         f"point{'s' if round(best['fit'] - second['fit'], 1) != 1 else ''}.")
+        facts = " · ".join(fmt(k, best[FACTORS[k]["col"]]) + " " + {"rent": "rent", "jobs": "job growth",
+                           "edu": "with some college", "family": "from family"}[k] for k in keys)
+        st.markdown(
+            f'<div class="verdict"><div class="probe-count">🏆 ZIB\'S VERDICT</div>'
+            f'Your best fit is <b>{best["place"]}</b>, with a fit score of <b>{best["fit"]:.1f}</b> out of 100: '
+            f'#1 of {len(pool):,} counties.{beat_line} Its strongest point for you is '
+            f'<b>{FACTORS[strong]["label"].lower()}</b>, where it beats {best[f"score_{strong}"]:.0f}% of the '
+            f'ranked counties.<div class="facts">{facts}</div></div>',
+            unsafe_allow_html=True,
+        )
+        st.write("")
+        top3_list = [dict(place=r["place"], fit=round(float(r["fit"]), 1)) for _, r in pool.head(3).iterrows()]
+        st.iframe(podium(top3_list, 400), height=400)
+        st.caption("The podium shows your three best-fit counties with their fit scores: gold for #1, silver "
+                   "for #2 and bronze for #3. Zib has beamed down next to first place, the county where he "
+                   "would land with the answers you gave.")
+
+        left, right = st.columns([1, 1.9], gap="large")
         with left:
             st.subheader("Your weights")
             st.caption("A factor's weight is the total points your answers gave it: multiple choice + "
@@ -684,25 +736,33 @@ else:
                 st.rerun()
 
         with right:
-            st.subheader("Scan results: your top 10 counties")
-            left_out = len(data) - len(pool)
-            st.markdown(
-                f'<div class="transmission">Scanned <b>{len(pool):,}</b> of {len(data):,} counties. '
-                f"{left_out:,} were left out because they have no value for at least one factor in your "
-                f"weights (most often rent, which Zillow reports for only 1,358 counties).</div>",
-                unsafe_allow_html=True,
-            )
-            st.write("")
-            show = pool.head(10)
-            table_cols = ["rank", "place", "fit", "rent_sep2026", "job_growth_pct", "some_college_pct"]
+            st.subheader("Explore the ranking")
+            f1, f2, f3 = st.columns([1, 1, 1.3])
+            regions = ["All regions"] + [r for r, sts in REGIONS.items() if pool["state"].isin(sts).any()]
+            region = f1.selectbox("Region", regions, key="f_region")
+            in_region = pool if region == "All regions" else pool[pool["state"].isin(REGIONS[region])]
+            state = f2.selectbox("State", ["All states"] + sorted(in_region["state"].unique()),
+                                 key=f"f_state_{region}")
+            sel = in_region if state == "All states" else in_region[in_region["state"] == state]
+            where = (state if state != "All states" else
+                     ("the whole country" if region == "All regions" else f"the {region}"))
+            max_n = min(100, len(sel))
+            if max_n > 1:
+                n_show = f3.slider("How many counties to show", 1, max_n, min(10, max_n),
+                                   key=f"f_n_{region}_{state}")
+            else:
+                n_show = max_n
+            shown = sel.head(n_show).copy()
+            shown["medal_rank"] = shown["rank"].map(lambda r: f"{MEDALS.get(r, '')} {r:,}".strip())
+            shown["here"] = range(1, len(shown) + 1)
+            table_cols = ["medal_rank", "here", "place", "fit", "rent_sep2026", "job_growth_pct", "some_college_pct"]
             if family_fips:
                 table_cols.append("family_miles")
             st.dataframe(
-                show[table_cols],
-                hide_index=True,
-                width="stretch",
+                shown[table_cols], hide_index=True, width="stretch",
                 column_config={
-                    "rank": st.column_config.NumberColumn("Rank", format="%d"),
+                    "medal_rank": st.column_config.TextColumn("National rank"),
+                    "here": st.column_config.NumberColumn(f"Rank in {where}", format="%d"),
                     "place": st.column_config.TextColumn("County"),
                     "fit": st.column_config.ProgressColumn(
                         "Fit score (0 to 100)", min_value=0, max_value=100, format="%.1f"
@@ -713,23 +773,96 @@ else:
                     "family_miles": st.column_config.NumberColumn("Miles to family", format="%.0f mi"),
                 },
             )
+            top_here = sel.iloc[0]
+            st.caption(
+                f"Showing the top {len(shown):,} of the {len(sel):,} ranked counties in {where}. "
+                f"\"National rank\" is the county's place among all {len(pool):,} ranked counties (medals mark "
+                f"the national top 3); the next column is its place within {where}. The best fit in {where} is "
+                f"{top_here['place']}, #{top_here['rank']:,} nationally with a fit score of {top_here['fit']:.1f}."
+            )
 
-        # chart: what drives each top county's fit score
+        # chart: what drives each shown county's fit score
+        bars = shown.head(25).iloc[::-1]
         fig = go.Figure()
-        top10 = pool.head(10).iloc[::-1]
         for key, w in active.items():
             fig.add_bar(
-                y=top10["rank"].astype(str) + ". " + top10["place"],
-                x=w * top10[f"score_{key}"] / total,
+                y=bars["rank"].map(lambda r: f"#{r:,}") + " " + bars["place"],
+                x=w * bars[f"score_{key}"] / total,
                 orientation="h", name=FACTORS[key]["label"], marker_color=FACTOR_COLORS[key],
                 hovertemplate="%{y}<br>" + FACTORS[key]["label"] + ": %{x:.1f} points<extra></extra>",
             )
-        fig.update_layout(barmode="stack", title="What drives each top county's fit score",
+        fig.update_layout(barmode="stack", title=f"What drives the fit score: top {len(bars)} in {where}",
                           xaxis_title="Points added to the fit score (0 to 100)", yaxis_title="")
         fig.update_xaxes(range=[0, 100])
-        st.plotly_chart(style_fig(fig, 430), width="stretch")
-        st.caption("Each bar is one county's fit score, split into the points each factor adds "
-                   "(the factor's weight share × the county's percentile score on it).")
+        st.plotly_chart(style_fig(fig, 150 + 30 * len(bars)), width="stretch")
+        contrib = {k: (w * shown[f"score_{k}"] / total).mean() for k, w in active.items()}
+        lead_k = max(contrib, key=contrib.get)
+        first = bars.iloc[-1]
+        first_parts = {k: w * first[f"score_{k}"] / total for k, w in active.items()}
+        first_k = max(first_parts, key=first_parts.get)
+        st.caption(
+            f"Each bar is one county's fit score, split into the points each factor adds (the factor's share "
+            f"of your weights × the county's percentile score on it); a factor can add at most its share. "
+            f"Across these counties, {FACTORS[lead_k]['label'].lower()} adds the most, {contrib[lead_k]:.1f} "
+            f"points on average. For {first['place']}, {FACTORS[first_k]['label'].lower()} adds "
+            f"{first_parts[first_k]:.1f} of its {first['fit']:.1f} points."
+            + (" Only the first 25 are drawn." if len(shown) > 25 else "")
+        )
+
+        # states: each state's place is set by its best ranked county
+        st.subheader(f"How the states rank in {'the whole country' if region == 'All regions' else 'the ' + region}")
+        best_rows = in_region.loc[in_region.groupby("state")["fit"].idxmax()]
+        states = (in_region.groupby("state")
+                  .agg(avg_fit=("fit", "mean"), counties=("fit", "size"))
+                  .join(best_rows.set_index("state")[["place", "fit", "rank"]])
+                  .sort_values("fit", ascending=False).reset_index())
+        states.insert(0, "state_rank", range(1, len(states) + 1))
+        n_states = len(states)
+        if n_states > 1:
+            m_states = st.slider("How many states to show", 1, min(51, n_states), min(15, n_states),
+                                 key=f"f_ns_{region}")
+        else:
+            m_states = n_states
+        sv = states.head(m_states).iloc[::-1]
+        colors = ["#FFD166" if s_ == state else "#7CFF6B" for s_ in sv["state"]]
+        fig = go.Figure()
+        fig.add_bar(y=sv["state"], x=sv["fit"], orientation="h", marker_color=colors, name="Best county's fit",
+                    customdata=np.stack([sv["place"], sv["rank"].astype(str)], axis=-1),
+                    hovertemplate="%{y}: best county %{customdata[0]} (#%{customdata[1]}), fit %{x:.1f}<extra></extra>")
+        fig.add_scatter(y=sv["state"], x=sv["avg_fit"], mode="markers", name="Average fit of its ranked counties",
+                        marker=dict(symbol="diamond", size=11, color="#FF6BD6", line=dict(width=1, color="#05060F")),
+                        hovertemplate="%{y}: average fit %{x:.1f}<extra></extra>")
+        fig.update_layout(title=f"Top {len(sv)} states by their best county's fit score",
+                          xaxis_title="Fit score (0 to 100)", yaxis_title="")
+        fig.update_xaxes(range=[0, 100])
+        st.plotly_chart(style_fig(fig, 150 + 28 * len(sv)), width="stretch")
+        lead = states.iloc[0]
+        avg_lead = states.loc[states["avg_fit"].idxmax()]
+        spread = (states["fit"] - states["avg_fit"]).idxmax()
+        st.caption(
+            f"A state's place is set by its single best-fitting county, since you only need one place to "
+            f"live. Green bars show that best county's fit score; pink diamonds show the average across all "
+            f"of the state's ranked counties. {lead['state']} leads because {lead['place']} scores "
+            f"{lead['fit']:.1f}. {avg_lead['state']} has the highest average ({avg_lead['avg_fit']:.1f} over "
+            f"{avg_lead['counties']} ranked counties). The widest gap between best and average is in "
+            f"{states.loc[spread, 'state']}, meaning its counties differ the most."
+            + (f" {state} is highlighted in gold." if state != "All states" and state in set(sv["state"]) else "")
+        )
+        st.dataframe(
+            states.head(m_states)[["state_rank", "state", "place", "fit", "rank", "avg_fit", "counties"]],
+            hide_index=True, width="stretch",
+            column_config={
+                "state_rank": st.column_config.NumberColumn("State rank", format="%d"),
+                "state": st.column_config.TextColumn("State"),
+                "place": st.column_config.TextColumn("Best county"),
+                "fit": st.column_config.NumberColumn("Best county's fit", format="%.1f"),
+                "rank": st.column_config.NumberColumn("Its national rank", format="%d"),
+                "avg_fit": st.column_config.NumberColumn("Average fit", format="%.1f"),
+                "counties": st.column_config.NumberColumn("Ranked counties", format="%d"),
+            },
+        )
+        st.caption("The same states as the chart, as a table. \"Ranked counties\" counts the state's counties "
+                   "that have a value on every factor you weighted.")
 
     # ----- comparison -----
     with tab_cmp:
@@ -773,6 +906,9 @@ else:
                 pd.DataFrame(rows, columns=["Factor", "Your weight", a_name, b_name, "Better when", "Winner"]),
                 hide_index=True, width="stretch",
             )
+            st.caption("Each row is one factor: its weight from your answers, both counties' actual values, "
+                       "which direction is better, and which county wins. The scoreboard above counts only "
+                       "the factors you gave at least one point.")
 
             # chart 1: who wins on each factor
             labels = [FACTORS[k]["label"] for k in active]
@@ -790,6 +926,17 @@ else:
                               yaxis_title="", showlegend=False)
             fig.update_xaxes(range=[-100, 100])
             st.plotly_chart(style_fig(fig, 340), width="stretch")
+            a_ahead = [FACTORS[k]["label"].lower() for k, d in zip(active, diffs) if d > 0]
+            b_ahead = [FACTORS[k]["label"].lower() for k, d in zip(active, diffs) if d < 0]
+            big_i = int(np.argmax(np.abs(diffs)))
+            big_k = list(active)[big_i]
+            st.caption(
+                "Each bar shows how far apart the two counties are on one factor, in percentile points: "
+                f"green bars to the right mean {a_name} is ahead, purple bars to the left mean {b_name} is ahead. "
+                f"{a_name} leads on {', '.join(a_ahead) or 'nothing'}; {b_name} leads on {', '.join(b_ahead) or 'nothing'}. "
+                f"The biggest gap is {FACTORS[big_k]['label'].lower()}, {abs(diffs[big_i]):.0f} points. "
+                "A big lead on a factor with little weight can still matter less than a small lead on a heavy one."
+            )
 
             # chart 2 and 3: rent over time and weather
             r1, r2 = st.columns(2)
@@ -809,10 +956,15 @@ else:
                 starts = []
                 for c in (a, b):
                     row = hist[hist["fips"] == c["fips"]].drop(columns="fips")
-                    first = row.iloc[0].first_valid_index() if len(row) else None
-                    starts.append(f"{c['place']}: no Zillow rent history" if first is None else
-                                  f"{c['place']}: tracked since {pd.Timestamp(first):%B %Y}")
-                st.caption(" · ".join(starts) + ". A line starts when Zillow began reporting that county.")
+                    vals = row.iloc[0].dropna() if len(row) else pd.Series(dtype=float)
+                    if vals.empty:
+                        starts.append(f"{c['place']} has no Zillow rent history")
+                    else:
+                        v0, v1 = vals.iloc[0], vals.iloc[-1]
+                        starts.append(f"{c['place']} went from ${v0:,.0f} in {pd.Timestamp(vals.index[0]):%b %Y} "
+                                      f"to ${v1:,.0f} in {pd.Timestamp(vals.index[-1]):%b %Y} ({(v1 / v0 - 1) * 100:+.0f}%)")
+                st.caption("Each line is the typical monthly rent Zillow observed for that county; a line starts "
+                           "when Zillow began reporting the county. " + "; ".join(starts) + ".")
             with r2:
                 wx = load_weather()
                 fig = go.Figure()
@@ -834,7 +986,17 @@ else:
                 fig.update_layout(title="Average temperature by month, 2015 to 2024",
                                   yaxis_title="Average temperature (°F)", xaxis_title="Month (NOAA)")
                 st.plotly_chart(style_fig(fig, 380), width="stretch")
-                st.caption(" · ".join(summary) + ". The shaded band marks 60 to 80 °F for reference.")
+                both = [wx.loc[wx["fips"] == c["fips"], MONTHS] for c in (a, b)]
+                extra = ""
+                if all(len(x) for x in both):
+                    ta, tb = both[0].iloc[0], both[1].iloc[0]
+                    warmer = a_name if ta.mean() > tb.mean() else b_name
+                    swing = a_name if (ta.max() - ta.min()) > (tb.max() - tb.min()) else b_name
+                    extra = (f" {warmer} is warmer over the year by {abs(ta.mean() - tb.mean()):.1f} °F on average, "
+                             f"and {swing} has the bigger swing between summer and winter.")
+                st.caption("Each line is the county's average temperature in each month, averaged over the ten "
+                           "years 2015 to 2024; the shaded band marks a mild 60 to 80 °F. " + " · ".join(summary)
+                           + "." + extra)
             st.caption("Rent history and weather are shown for comparison only; they do not change the fit score.")
 
     # ----- map -----
@@ -906,6 +1068,8 @@ else:
             f"the better it fits your answers. Amber outlines mark your top three, the flag marks your #1 "
             f"({best['place']}), and white squares mark your top 25. Dark gray counties are not ranked "
             f"because they have no value for at least one factor you weighted, usually rent. "
+            f"Your top 25 are spread across {top25['state'].nunique()} states, most of them in "
+            f"{top25['state'].value_counts().index[0]} ({top25['state'].value_counts().iloc[0]}). "
             f"Hover over any county for its numbers."
         )
 
