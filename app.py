@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 DATA = Path(__file__).parent / "data" / "county_table.csv"
@@ -188,6 +189,136 @@ def restart():
     st.session_state.scanned = False
 
 
+FACTOR_COLORS = {"rent": "#7CFF6B", "jobs": "#C9A8FF", "edu": "#4FD1FF", "family": "#FFB86B"}
+
+
+def fmt(key, v):
+    """A factor value written out with its unit."""
+    if pd.isna(v):
+        return "no reading"
+    return {"rent": f"${v:,.0f} per month", "jobs": f"{v:+.1f}%", "edu": f"{v:.1f}%",
+            "family": f"{v:,.0f} miles"}[key]
+
+
+def style_fig(fig, height):
+    fig.update_layout(
+        template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(15,22,51,0.55)",
+        font=dict(family="Space Mono, monospace", color="#E4F5E6", size=12), height=height,
+        margin=dict(l=10, r=10, t=60, b=10), title_font=dict(family="Orbitron, sans-serif", size=16, color="#C9A8FF"),
+        legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, title_text=""),
+    )
+    return fig
+
+
+def score_pool(data, active):
+    """Keep counties with a value on every weighted factor, score them, and rank by fit score."""
+    total = sum(active.values())
+    pool = data.dropna(subset=[FACTORS[k]["col"] for k in active]).copy()
+    fit = 0
+    for key, w in active.items():
+        f = FACTORS[key]
+        pool[f"score_{key}"] = percentile_score(pool[f["col"]], f["better"])
+        fit = fit + w * pool[f"score_{key}"]
+    pool["fit"] = fit / total
+    pool = pool.sort_values("fit", ascending=False).reset_index(drop=True)
+    pool.insert(0, "rank", pool.index + 1)
+    pool["place"] = pool["county"] + ", " + pool["state"]
+    return pool
+
+
+def how_it_works(counties):
+    """The methodology page. Every number on it is computed from the data when the page loads."""
+    n = len(counties)
+    have = {k: int(counties[f["col"]].notna().sum()) for k, f in FACTORS.items() if k != "family"}
+    all3 = int(counties[[FACTORS[k]["col"] for k in have]].notna().all(axis=1).sum())
+    pr = counties[counties["state"] == "PR"]
+    extreme = counties[counties["job_growth_pct"].abs() > 50]
+    top_job = counties.loc[counties["job_growth_pct"].idxmax()]
+    offered = {k: sum(any(f == k for _, f in q["answers"]) for q in QUESTIONS) for k in FACTORS}
+
+    st.subheader("How this works")
+    st.markdown(
+        f"""
+**The data.** The site starts from the Census Bureau's 2025 county gazetteer, which lists
+**{n:,}** counties and county equivalents, including {len(pr)} Puerto Rico municipios. Each
+factor below was downloaded from its source and joined to that list by the 5-digit county code
+(the FIPS code, kept as text so codes such as 05007 keep their leading zero).
+"""
+    )
+    table = pd.DataFrame([
+        ["Low rent", "Typical monthly rent for a home (Zillow Observed Rent Index)", "lower",
+         "Zillow, September 2026", f"{have['rent']:,}"],
+        ["Job growth", "Change in the number of employed residents from 2018 to 2023, in percent", "higher",
+         "USDA Economic Research Service, county unemployment data (2023 release)", f"{have['jobs']:,}"],
+        ["Educated neighbors", "Share of adults aged 25 to 44 with some education after high school, in percent",
+         "higher", "County Health Rankings & Roadmaps, 2025 release", f"{have['edu']:,}"],
+        ["Close to family", "Straight-line distance from each county's center point to the center of your "
+         "family's county, in miles", "closer", "Census Bureau county gazetteer, 2025", f"{n:,}"],
+    ], columns=["Factor", "What it measures", "Better when", "Source and date", "Counties with a value"])
+    st.dataframe(table, hide_index=True, width="stretch")
+
+    st.markdown(
+        f"""
+**How your answers become weights.** The quiz has {len(QUESTIONS)} trade-off questions
+({sum(not q.get('needs_family') for q in QUESTIONS)} if you have no family on this planet, because
+the two family questions are skipped and family answers are hidden). Every answer gives **one point**
+to one factor. A factor's **weight is its number of points**, and its share of the fit score is its
+points divided by all your points. A factor with 0 points is left out of the ranking. The results
+screen shows every factor's points and share.
+
+**How the fit score is computed.**
+1. Keep only the counties that have a value on every factor with a weight above 0.
+2. Give each kept county a **percentile score** from 0 to 100 on each factor. When lower is better
+   (rent, distance), the score is the percent of kept counties whose value is at or above the
+   county's own. When higher is better (job growth, education), it is the percent at or below.
+   The best county on a factor scores 100.
+3. The **fit score** is the weighted average of those percentile scores:
+   (weight₁ × score₁ + weight₂ × score₂ + …) ÷ (weight₁ + weight₂ + …).
+"""
+    )
+
+    # worked example, computed live
+    ex = score_pool(counties.assign(family_miles=np.nan), {"rent": 3, "jobs": 2, "edu": 1})
+    b = ex[ex["fips"] == "05007"].iloc[0]
+    st.markdown(
+        f"""
+**Worked example.** Give rent a weight of 3, job growth 2 and education 1. Among the {len(ex):,} counties
+with all three values, Benton County, Arkansas has a rent of {fmt('rent', b['rent_sep2026'])}
+(score {b['score_rent']:.1f}), job growth of {fmt('jobs', b['job_growth_pct'])} (score {b['score_jobs']:.1f})
+and {fmt('edu', b['some_college_pct'])} of young adults with some college (score {b['score_edu']:.1f}).
+Its fit score is (3 × {b['score_rent']:.1f} + 2 × {b['score_jobs']:.1f} + 1 × {b['score_edu']:.1f}) ÷ 6
+= **{b['fit']:.1f}**, which ranks #{b['rank']} of {len(ex):,}.
+"""
+    )
+
+    st.markdown(
+        f"""
+**Caveats.**
+- **Rent covers only {have['rent']:,} of {n:,} counties.** Zillow publishes a typical rent only where it
+  has enough rental listings, mostly larger markets. Any ranking that uses rent leaves out every other
+  county, which is why many rural counties never appear. {all3:,} counties have rent, job growth and
+  education all filled in.
+- **Counties with a blank are left out**, not given a score of zero. Education is blank for
+  {n - have['edu']:,} counties and job growth for {n - have['jobs']:,}. The {len(pr)} Puerto Rico
+  municipios have no rent or education values, so they appear only when neither factor is weighted.
+- **Small counties can have extreme job growth.** {len(extreme)} counties changed by more than 50% in
+  either direction; {top_job['county']}, {top_job['state']} grew {top_job['job_growth_pct']:.0f}%. In a
+  county with very few workers, a handful of new jobs is a huge percent change. Percentile scores stop
+  one extreme value from swamping the others, but such counties can still rank high.
+- **Scores are relative.** A percentile score compares a county only with the other counties kept in
+  your ranking, so the same county can score differently for different visitors.
+- **The data years differ:** rent is from September 2026, job growth covers 2018 to 2023, and the
+  2025 education figures come from survey data collected in earlier years.
+- **Distance is a straight line** between county center points, not driving distance or time.
+- **The quiz is not perfectly balanced.** Rent and job growth each appear as an answer in
+  {offered['rent']} and {offered['jobs']} questions, education in {offered['edu']} and family in
+  {offered['family']}, so a visitor who answers at random leans slightly toward rent and jobs.
+- **Connecticut** uses its 9 planning regions as county equivalents in the 2025 codes; all three
+  sources report values for them.
+"""
+    )
+
+
 counties = load_counties()
 if "step" not in st.session_state:
     restart()
@@ -232,6 +363,9 @@ scanners will find the Earth county that fits you best. There are no wrong answe
         st.session_state.family_fips = None
         st.session_state.step = 1
         st.rerun()
+    st.write("")
+    with st.expander("📖  How this works: the data, the weights, the fit score and the caveats"):
+        how_it_works(counties)
 
 # ---------- steps 1..n: the trade-off questions ----------
 elif step <= len(questions):
@@ -278,82 +412,165 @@ else:
     st.write("")
 
     data = counties.copy()
+    home = None
     if family_fips:
         home = data.loc[data["fips"] == family_fips].iloc[0]
         data["family_miles"] = miles_between(home["lat"], home["lon"], data["lat"], data["lon"])
     else:
         data["family_miles"] = np.nan
+    pool = score_pool(data, active)
 
-    left, right = st.columns([1, 1.6], gap="large")
+    tab_rank, tab_cmp, tab_map, tab_how = st.tabs(
+        ["🏆  Ranking", "⚖️  Compare two counties", "🗺️  Map", "📖  How this works"]
+    )
 
-    with left:
-        st.subheader("Your weights")
-        st.caption("Each answer gave one point to one factor. A factor's weight is its points; "
-                   "its share of the fit score is its points divided by all points.")
-        rows = []
-        for key in keys:
-            f = FACTORS[key]
-            p = points[key]
-            share = p / total * 100
-            rows.append(
-                f'<div class="weightrow"><div class="top"><span>{f["label"]}</span>'
-                f"<span>{p} pt{'s' if p != 1 else ''} · {share:.1f}%</span></div>"
-                f'<div class="weighttrack"><div class="weightbar" style="width:{max(share, 1):.1f}%; '
-                f'opacity:{1 if p else 0.25}"></div></div></div>'
+    # ----- ranking -----
+    with tab_rank:
+        left, right = st.columns([1, 1.6], gap="large")
+        with left:
+            st.subheader("Your weights")
+            st.caption("Each answer gave one point to one factor. A factor's weight is its points; "
+                       "its share of the fit score is its points divided by all points.")
+            rows = []
+            for key in keys:
+                f = FACTORS[key]
+                p = points[key]
+                share = p / total * 100
+                rows.append(
+                    f'<div class="weightrow"><div class="top"><span>{f["label"]}</span>'
+                    f"<span>{p} pt{'s' if p != 1 else ''} · {share:.1f}%</span></div>"
+                    f'<div class="weighttrack"><div class="weightbar" style="width:{max(share, 1):.1f}%; '
+                    f'opacity:{1 if p else 0.25}"></div></div></div>'
+                )
+            st.markdown("".join(rows), unsafe_allow_html=True)
+            if home is not None:
+                st.caption(f"Home signal: {home['county']}, {home['state']}.")
+            st.write("")
+            if st.button("🔄  Retake the probe"):
+                restart()
+                st.rerun()
+
+        with right:
+            st.subheader("Scan results: your top 10 counties")
+            left_out = len(data) - len(pool)
+            st.markdown(
+                f'<div class="transmission">Scanned <b>{len(pool):,}</b> of {len(data):,} counties. '
+                f"{left_out:,} were left out because our sensors have no reading for at least one "
+                f"factor in your weights (most often rent, which Zillow reports for only 1,358 counties).</div>",
+                unsafe_allow_html=True,
             )
-        st.markdown("".join(rows), unsafe_allow_html=True)
-        if family_fips:
-            st.caption(f"Home signal: {home['county']}, {home['state']}.")
-        st.write("")
-        if st.button("🔄  Retake the probe"):
-            restart()
-            st.rerun()
+            st.write("")
+            show = pool.head(10)
+            table_cols = ["rank", "place", "fit", "rent_sep2026", "job_growth_pct", "some_college_pct"]
+            if family_fips:
+                table_cols.append("family_miles")
+            st.dataframe(
+                show[table_cols],
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    "rank": st.column_config.NumberColumn("Rank", format="%d"),
+                    "place": st.column_config.TextColumn("County"),
+                    "fit": st.column_config.ProgressColumn(
+                        "Fit score (0 to 100)", min_value=0, max_value=100, format="%.1f"
+                    ),
+                    "rent_sep2026": st.column_config.NumberColumn("Rent ($/month)", format="$%.0f"),
+                    "job_growth_pct": st.column_config.NumberColumn("Job growth (%)", format="%.1f%%"),
+                    "some_college_pct": st.column_config.NumberColumn("Some college (%)", format="%.1f%%"),
+                    "family_miles": st.column_config.NumberColumn("Miles to family", format="%.0f mi"),
+                },
+            )
 
-    with right:
-        st.subheader("Scan results: your top 10 counties")
-        cols = [FACTORS[k]["col"] for k in active]
-        pool = data.dropna(subset=cols).copy()
-        fit = 0
+        # chart: what drives each top county's fit score
+        fig = go.Figure()
+        top10 = pool.head(10).iloc[::-1]
         for key, w in active.items():
-            f = FACTORS[key]
-            pool[f"score_{key}"] = percentile_score(pool[f["col"]], f["better"])
-            fit = fit + w * pool[f"score_{key}"]
-        pool["fit"] = fit / total
-        pool = pool.sort_values("fit", ascending=False).reset_index(drop=True)
-        pool.insert(0, "rank", pool.index + 1)
+            fig.add_bar(
+                y=top10["rank"].astype(str) + ". " + top10["place"],
+                x=w * top10[f"score_{key}"] / total,
+                orientation="h", name=FACTORS[key]["label"], marker_color=FACTOR_COLORS[key],
+                hovertemplate="%{y}<br>" + FACTORS[key]["label"] + ": %{x:.1f} points<extra></extra>",
+            )
+        fig.update_layout(barmode="stack", title="What drives each top county's fit score",
+                          xaxis_title="Points added to the fit score (0 to 100)", yaxis_title="")
+        fig.update_xaxes(range=[0, 100])
+        st.plotly_chart(style_fig(fig, 430), width="stretch")
+        st.caption("Each bar is one county's fit score, split into the points each factor adds "
+                   "(the factor's weight share × the county's percentile score on it).")
 
-        left_out = len(data) - len(pool)
-        st.markdown(
-            f'<div class="transmission">Scanned <b>{len(pool):,}</b> of {len(data):,} counties. '
-            f"{left_out:,} were left out because our sensors have no reading for at least one "
-            f"factor in your weights (most often rent, which Zillow reports for only 1,358 counties).</div>",
-            unsafe_allow_html=True,
-        )
-        st.write("")
+    # ----- comparison -----
+    with tab_cmp:
+        st.subheader("Compare two counties")
+        st.caption(f"Pick any two of the {len(pool):,} counties in your ranking.")
+        options = pool["place"].tolist()
+        c1, c2 = st.columns(2)
+        a_name = c1.selectbox("First county", options, index=0, key="cmp_a")
+        b_name = c2.selectbox("Second county", options, index=min(1, len(options) - 1), key="cmp_b")
+        a = pool[pool["place"] == a_name].iloc[0]
+        b = pool[pool["place"] == b_name].iloc[0]
+        same = a_name == b_name
+        if same:
+            st.info("You picked the same county twice. Choose a different second county.")
 
-        show = pool.head(10).copy()
-        show["place"] = show["county"] + ", " + show["state"]
-        table_cols = ["rank", "place", "fit", "rent_sep2026", "job_growth_pct", "some_college_pct"]
-        if family_fips:
-            table_cols.append("family_miles")
-        st.dataframe(
-            show[table_cols],
-            hide_index=True,
-            width="stretch",
-            column_config={
-                "rank": st.column_config.NumberColumn("Rank", format="%d"),
-                "place": st.column_config.TextColumn("County"),
-                "fit": st.column_config.ProgressColumn(
-                    "Fit score (0 to 100)", min_value=0, max_value=100, format="%.1f"
-                ),
-                "rent_sep2026": st.column_config.NumberColumn("Rent ($/month)", format="$%.0f"),
-                "job_growth_pct": st.column_config.NumberColumn("Job growth (%)", format="%.1f%%"),
-                "some_college_pct": st.column_config.NumberColumn("Some college (%)", format="%.1f%%"),
-                "family_miles": st.column_config.NumberColumn("Miles to family", format="%.0f mi"),
-            },
+        if not same:
+            m1, m2 = st.columns(2)
+            m1.metric(f"{a_name} · fit score (rank #{a['rank']:,} of {len(pool):,})", f"{a['fit']:.1f}")
+            m2.metric(f"{b_name} · fit score (rank #{b['rank']:,} of {len(pool):,})", f"{b['fit']:.1f}")
+
+            rows = []
+            for key in keys:
+                f = FACTORS[key]
+                va, vb = a[f["col"]], b[f["col"]]
+                if pd.isna(va) or pd.isna(vb) or va == vb:
+                    winner = "Tie" if va == vb else "—"
+                else:
+                    a_wins = va < vb if f["better"] == "lower" else va > vb
+                    winner = a_name if a_wins else b_name
+                better = {"lower": "lower", "higher": "higher"}[f["better"]]
+                if key == "family":
+                    better = "closer"
+                rows.append([f["label"], f"{points[key]} pt{'s' if points[key] != 1 else ''}", fmt(key, va), fmt(key, vb), better, winner])
+            st.dataframe(
+                pd.DataFrame(rows, columns=["Factor", "Your weight", a_name, b_name, "Better when", "Winner"]),
+                hide_index=True, width="stretch",
+            )
+
+            fig = go.Figure()
+            labels = [FACTORS[k]["label"] for k in active]
+            fig.add_bar(x=labels, y=[a[f"score_{k}"] for k in active], name=a_name, marker_color="#7CFF6B",
+                        hovertemplate="%{x}: %{y:.1f}<extra>" + a_name + "</extra>")
+            fig.add_bar(x=labels, y=[b[f"score_{k}"] for k in active], name=b_name, marker_color="#C9A8FF",
+                        hovertemplate="%{x}: %{y:.1f}<extra>" + b_name + "</extra>")
+            fig.update_layout(barmode="group", title="Percentile score on each factor you weighted",
+                              yaxis_title="Percentile score (0 to 100, 100 = best)", xaxis_title="")
+            fig.update_yaxes(range=[0, 100])
+            st.plotly_chart(style_fig(fig, 400), width="stretch")
+
+    # ----- map -----
+    with tab_map:
+        st.subheader("Where your top 25 counties are")
+        top25 = pool.head(25)
+        fig = go.Figure()
+        fig.add_scattergeo(
+            lat=top25["lat"], lon=top25["lon"], mode="markers",
+            marker=dict(size=top25["fit"] / 5 + 4, color=top25["fit"], cmin=top25["fit"].min(), cmax=100,
+                        colorscale=[[0, "#C9A8FF"], [1, "#7CFF6B"]], line=dict(width=1, color="#05060F"),
+                        colorbar=dict(title="Fit score")),
+            text=top25["rank"].astype(str) + ". " + top25["place"] + "<br>Fit score " + top25["fit"].round(1).astype(str),
+            hoverinfo="text", name="Top 25 counties",
         )
-        st.caption(
-            "Fit score = weighted average of the county's percentile scores. On each factor the best "
-            "county scores 100. Sources: Zillow rent, September 2026; USDA ERS employment, 2018 to 2023; "
-            "County Health Rankings, 2025; Census county gazetteer, 2025."
-        )
+        if home is not None:
+            fig.add_scattergeo(lat=[home["lat"]], lon=[home["lon"]], mode="markers+text",
+                               marker=dict(size=16, symbol="star", color="#FFB86B"),
+                               text=["Home signal"], textposition="top center", hoverinfo="text",
+                               name="Your family's county")
+        fig.update_geos(scope="usa", bgcolor="rgba(0,0,0,0)", landcolor="#0F1633", lakecolor="#05060F",
+                        subunitcolor="#2c3a6b", showlakes=True)
+        fig.update_layout(title="Top 25 counties by fit score (bigger and greener = better fit)")
+        st.plotly_chart(style_fig(fig, 520), width="stretch")
+        st.caption("Each dot is a county's center point. Alaska, Hawaii and Puerto Rico appear only if "
+                   "they reach your top 25.")
+
+    # ----- methodology -----
+    with tab_how:
+        how_it_works(counties)
