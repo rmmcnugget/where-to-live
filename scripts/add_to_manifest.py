@@ -5,7 +5,8 @@ pulls.tsv has tab-separated lines: file name, URL, pull time (UTC).
 
 Row count = data rows, not counting the header line.
   CSV:  records parsed by the csv module, minus the header.
-  ZIP:  lines of the single text file inside, minus the header.
+  ZIP:  lines of the single text file inside, minus the header;
+        for a shapefile zip, the number of shapes (one per county).
   XLSX: rows of the first sheet below its header row that have two or
         more filled cells (title and footnote lines fill only one cell).
 """
@@ -37,6 +38,10 @@ def csv_rows(path):
 
 def zip_rows(path):
     with zipfile.ZipFile(path) as z:
+        if any(n.endswith(".shp") for n in z.namelist()):  # a map file: count its shapes
+            import shapefile
+            with shapefile.Reader(path) as r:
+                return len(r)
         (inner,) = z.namelist()
         with z.open(inner) as f:
             return sum(1 for line in f if line.strip()) - 1

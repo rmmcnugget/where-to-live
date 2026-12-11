@@ -7,6 +7,7 @@ The fit score is the weighted average of each county's percentile scores.
 Run on your laptop with:  streamlit run app.py
 Data: data/county_table.csv, built by scripts/build_county_table.py
 """
+import json
 import time
 from pathlib import Path
 
@@ -15,7 +16,10 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from ui_fx import console_strip, story_intro, ufo_meter
+
 DATA = Path(__file__).parent / "data" / "county_table.csv"
+GEO = Path(__file__).parent / "data" / "counties_geo.json"
 
 # One entry per factor: column, plain label, unit, direction, source.
 # "lower" means a smaller value is better, "higher" means a larger one is.
@@ -85,69 +89,82 @@ st.set_page_config(page_title="Xeno-Relocation Office", page_icon="🛸", layout
 st.markdown(
     """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;800&family=Space+Mono:wght@400;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap');
 
 .stApp {
   background-color: #05060F;
   background-image:
-    radial-gradient(1px 1px at 12% 18%, #ffffffcc 50%, transparent 51%),
-    radial-gradient(1px 1px at 78% 9%, #ffffff99 50%, transparent 51%),
-    radial-gradient(1.5px 1.5px at 45% 62%, #b7ffb0aa 50%, transparent 51%),
-    radial-gradient(1px 1px at 88% 74%, #ffffffaa 50%, transparent 51%),
-    radial-gradient(1px 1px at 23% 83%, #ffffff88 50%, transparent 51%),
-    radial-gradient(1.5px 1.5px at 63% 31%, #ffffffbb 50%, transparent 51%),
-    radial-gradient(ellipse at 85% -10%, #1d3b2a55 0%, transparent 55%),
-    radial-gradient(ellipse at 0% 110%, #2a1a4a66 0%, transparent 55%);
+    radial-gradient(2px 2px at 12% 18%, #ffffffcc 50%, transparent 51%),
+    radial-gradient(2px 2px at 78% 9%, #ffffff99 50%, transparent 51%),
+    radial-gradient(3px 3px at 45% 62%, #b7ffb0aa 50%, transparent 51%),
+    radial-gradient(2px 2px at 88% 74%, #ffffffaa 50%, transparent 51%),
+    radial-gradient(2px 2px at 23% 83%, #ffffff88 50%, transparent 51%),
+    radial-gradient(3px 3px at 63% 31%, #C9A8FFbb 50%, transparent 51%),
+    repeating-linear-gradient(0deg, #ffffff05 0 1px, transparent 1px 3px);
   background-attachment: fixed;
 }
-html, body, [class*="css"], .stMarkdown, p, label, li { font-family: 'Space Mono', monospace; }
-h1, h2, h3 { font-family: 'Orbitron', sans-serif !important; letter-spacing: 0.06em; }
-h1 { color: #7CFF6B; text-shadow: 0 0 18px #7CFF6B88; }
-h2, h3 { color: #C9A8FF; }
+html, body, [class*="css"], .stMarkdown, p, label, li, input, textarea, [data-baseweb] {
+  font-family: 'VT323', monospace; }
+.stMarkdown p, .stMarkdown li, label p { font-size: 1.3rem; line-height: 1.3; }
+[data-testid="stCaptionContainer"] p { font-size: 1.15rem; }
+h1, h2, h3 { font-family: 'Press Start 2P', monospace !important; letter-spacing: 0.02em; line-height: 1.5 !important; }
+h1 { color: #7CFF6B; text-shadow: 3px 3px 0 #2A1A4A, 0 0 16px #7CFF6B88; font-size: 1.7rem !important; }
+h2 { color: #C9A8FF; font-size: 1.15rem !important; }
+h3 { color: #C9A8FF; font-size: 0.95rem !important; }
 
 .transmission {
-  border: 1px solid #7CFF6B55; border-left: 4px solid #7CFF6B;
-  background: #0F1633cc; padding: 0.9rem 1.1rem; border-radius: 6px;
-  color: #CDEFD0; font-size: 0.95rem;
+  border: 4px solid #7CFF6B; background: #0F1633; padding: 0.8rem 1.1rem;
+  color: #CDEFD0; font-size: 1.3rem; box-shadow: 6px 6px 0 #7CFF6B33;
 }
 .transmission b { color: #7CFF6B; }
-.tag {
-  font-family: 'Orbitron', sans-serif; font-size: 0.75rem; letter-spacing: 0.3em;
-  color: #C9A8FF; margin-bottom: -0.6rem;
-}
-.ufo { display: inline-block; animation: hover 3s ease-in-out infinite; }
-@keyframes hover { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+.tag { font-family: 'Press Start 2P', monospace; font-size: 0.6rem; letter-spacing: 0.15em; color: #C9A8FF; margin-bottom: -0.4rem; }
 
 /* quiz */
-.probe-count { font-family: 'Orbitron', sans-serif; letter-spacing: 0.25em; font-size: 0.8rem; color: #C9A8FF; }
+.probe-count { font-family: 'Press Start 2P', monospace; font-size: 0.6rem; letter-spacing: 0.1em; color: #C9A8FF; }
 .question {
-  font-family: 'Orbitron', sans-serif; font-size: 1.45rem; line-height: 1.45; color: #E4F5E6;
-  margin: 0.6rem 0 1.2rem 0; animation: beamin 0.6s ease-out;
+  font-family: 'Press Start 2P', monospace; font-size: 1rem; line-height: 1.9; color: #E4F5E6;
+  margin: 0.6rem 0 1.2rem 0; animation: beamin 0.5s steps(6);
 }
-@keyframes beamin { from { opacity: 0; transform: translateY(14px); filter: blur(4px); }
-                    to { opacity: 1; transform: translateY(0); filter: blur(0); } }
+@keyframes beamin { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: translateX(0); } }
 div.stButton > button {
-  width: 100%; min-height: 3.4rem; text-align: left; justify-content: flex-start;
-  background: #0F1633; color: #E4F5E6; border: 1px solid #7CFF6B55; border-radius: 10px;
-  font-family: 'Space Mono', monospace; transition: all 0.15s ease;
+  min-height: 3.2rem; background: #0F1633; color: #E4F5E6; border: 3px solid #7CFF6B; border-radius: 0;
+  box-shadow: 5px 5px 0 #7CFF6B44; transition: transform 0.08s steps(2), box-shadow 0.08s steps(2);
 }
-div.stButton > button:hover {
-  border-color: #7CFF6B; color: #7CFF6B; box-shadow: 0 0 14px #7CFF6B66; transform: translateX(4px);
+div.stButton > button p { font-family: 'VT323', monospace; font-size: 1.35rem; }
+div.stButton > button:hover { background: #7CFF6B; color: #05060F; border-color: #7CFF6B;
+  transform: translate(-2px, -2px); box-shadow: 7px 7px 0 #C9A8FF88; }
+div.stButton > button:active { transform: translate(3px, 3px); box-shadow: 1px 1px 0 #7CFF6B44; }
+div.stButton > button:disabled { border-color: #2C3A6B; color: #6B739C; box-shadow: none; }
+[data-baseweb="select"] > div { border-radius: 0 !important; border: 3px solid #C9A8FF !important; }
+.stTabs [data-baseweb="tab"] p { font-family: 'Press Start 2P', monospace; font-size: 0.6rem; }
+[data-testid="stMetricValue"] { font-family: 'Press Start 2P', monospace; color: #7CFF6B; }
+[data-testid="stExpander"] details { border: 3px solid #C9A8FF; border-radius: 0; }
+iframe { border: none; }
+
+/* the spaceship viewport around the map */
+.st-key-viewport {
+  background: radial-gradient(ellipse at center, #0F1633 0%, #05060F 75%);
+  border: 10px solid #6B739C; outline: 4px solid #B7BEDF; outline-offset: -14px;
+  box-shadow: inset 0 0 40px #000, 0 0 0 4px #05060F, 0 0 30px #7CFF6B33; padding: 18px 18px 6px 18px;
+  border-radius: 28px;
 }
+.viewport-label { font-family: 'Press Start 2P', monospace; font-size: 0.6rem; color: #FFB86B;
+  display: flex; justify-content: space-between; }
+.viewport-label .blink { animation: blink 1s steps(1) infinite; color: #FF6BD6; }
+@keyframes blink { 50% { opacity: 0; } }
+.lock { font-family: 'Press Start 2P', monospace; font-size: 0.75rem; color: #7CFF6B; text-align: center;
+  padding: 0.6rem; border: 3px dashed #7CFF6B; margin: 0.4rem 0; }
 
 /* results */
-.persona {
-  text-align: center; padding: 1.4rem; border: 1px solid #C9A8FF88; border-radius: 12px;
-  background: radial-gradient(ellipse at top, #2a1a4a 0%, #0F1633 70%); animation: beamin 0.8s ease-out;
-}
-.persona .name { font-family: 'Orbitron', sans-serif; font-size: 2rem; color: #7CFF6B;
-  text-shadow: 0 0 18px #7CFF6B99; letter-spacing: 0.08em; }
-.persona .line { color: #CDEFD0; margin-top: 0.4rem; }
-.weightbar { height: 10px; border-radius: 5px; background: linear-gradient(90deg, #7CFF6B, #C9A8FF);
-  box-shadow: 0 0 8px #7CFF6B88; }
-.weightrow { margin: 0.55rem 0; font-size: 0.9rem; }
+.persona { text-align: center; padding: 1.4rem; border: 4px solid #C9A8FF; background: #0F1633;
+  box-shadow: 8px 8px 0 #C9A8FF33; animation: beamin 0.6s steps(6); }
+.persona .name { font-family: 'Press Start 2P', monospace; font-size: 1.5rem; color: #7CFF6B;
+  text-shadow: 3px 3px 0 #2A1A4A, 0 0 14px #7CFF6B99; margin: 0.5rem 0; }
+.persona .line { color: #CDEFD0; font-size: 1.35rem; }
+.weightbar { height: 12px; background: repeating-linear-gradient(90deg, #7CFF6B 0 8px, #3E9E36 8px 10px); }
+.weightrow { margin: 0.55rem 0; font-size: 1.25rem; }
 .weightrow .top { display: flex; justify-content: space-between; margin-bottom: 0.2rem; }
-.weighttrack { background: #0F1633; border-radius: 5px; width: 100%; }
+.weighttrack { background: #0F1633; border: 2px solid #2C3A6B; width: 100%; }
 </style>
 """,
     unsafe_allow_html=True,
@@ -182,11 +199,68 @@ def quiz_questions():
     return QUESTIONS
 
 
-def restart():
-    st.session_state.step = 0
+def restart(story=False):
+    st.session_state.step = -1 if story else 0
     st.session_state.family_fips = None
     st.session_state.answers = []
     st.session_state.scanned = False
+    st.session_state.map_state = None
+    st.session_state.map_county = None
+    st.session_state.map_ver = st.session_state.get("map_ver", 0) + 1
+
+
+@st.cache_data
+def load_geo():
+    with open(GEO, encoding="utf-8") as f:
+        return json.load(f)
+
+
+MAP_COLORS = [[0, "#14361d"], [1, "#7CFF6B"]]
+
+
+def style_map(fig, height):
+    fig.update_layout(height=height, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="rgba(0,0,0,0)",
+                      dragmode=False, font=dict(family="VT323, monospace", size=18),
+                      hoverlabel=dict(bgcolor="#05060F", bordercolor="#7CFF6B", font_color="#7CFF6B"))
+    return fig
+
+
+def state_map():
+    """All states, glowing on the viewport. Clicking one picks it."""
+    states = sorted(s for s in load_counties()["state"].unique() if s != "PR")
+    fig = go.Figure(go.Choropleth(
+        locations=states, z=[1] * len(states), locationmode="USA-states", colorscale=MAP_COLORS,
+        zmin=0, zmax=2, showscale=False, marker_line_color="#7CFF6B", marker_line_width=1.5,
+        hovertemplate="%{location}<extra>CLICK TO SCAN</extra>",
+    ))
+    fig.update_geos(scope="usa", bgcolor="rgba(0,0,0,0)", showlakes=False, showland=True, landcolor="#0F1633")
+    return style_map(fig, 440)
+
+
+def county_map(state, selected):
+    """One state's counties, zoomed in. The selected county glows bright green."""
+    feats = [f for f in load_geo()["features"] if f["properties"]["state"] == state]
+    ids = [f["id"] for f in feats]
+    fig = go.Figure(go.Choropleth(
+        geojson={"type": "FeatureCollection", "features": feats}, locations=ids, featureidkey="id",
+        z=[2 if i == selected else 1 for i in ids], zmin=0, zmax=2, colorscale=MAP_COLORS, showscale=False,
+        text=[f["properties"]["name"] for f in feats], marker_line_color="#7CFF6B", marker_line_width=0.8,
+        hovertemplate="%{text}<extra>CLICK TO LOCK ON</extra>",
+    ))
+    fig.update_geos(fitbounds="locations", visible=False, bgcolor="rgba(0,0,0,0)")
+    return style_map(fig, 440)
+
+
+def clicked_location(event):
+    """The state or county code the visitor clicked on a map, if any."""
+    try:
+        points = event["selection"]["points"]
+    except (KeyError, TypeError):
+        return None
+    if not points:
+        return None
+    p = points[0]
+    return p.get("location") or p.get("id")
 
 
 FACTOR_COLORS = {"rent": "#7CFF6B", "jobs": "#C9A8FF", "edu": "#4FD1FF", "family": "#FFB86B"}
@@ -203,8 +277,8 @@ def fmt(key, v):
 def style_fig(fig, height):
     fig.update_layout(
         template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(15,22,51,0.55)",
-        font=dict(family="Space Mono, monospace", color="#E4F5E6", size=12), height=height,
-        margin=dict(l=10, r=10, t=60, b=10), title_font=dict(family="Orbitron, sans-serif", size=16, color="#C9A8FF"),
+        font=dict(family="VT323, monospace", color="#E4F5E6", size=16), height=height,
+        margin=dict(l=10, r=10, t=60, b=10), title_font=dict(family="Press Start 2P, monospace", size=12, color="#C9A8FF"),
         legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, title_text=""),
     )
     return fig
@@ -321,7 +395,7 @@ Its fit score is (3 × {b['score_rent']:.1f} + 2 × {b['score_jobs']:.1f} + 1 ×
 
 counties = load_counties()
 if "step" not in st.session_state:
-    restart()
+    restart(story=True)
 
 # ---------- header ----------
 st.markdown('<div class="tag">XENO-RELOCATION OFFICE · EARTH DIVISION</div>', unsafe_allow_html=True)
@@ -331,47 +405,91 @@ questions = quiz_questions() if st.session_state.step > 0 else QUESTIONS
 total_steps = len(questions) + 1  # family question plus the trade-off questions
 step = st.session_state.step
 
-# ---------- step 0: where is the family ----------
-if step == 0:
-    st.markdown(
-        """
-<div class="transmission"><span class="ufo">🛸</span>
-<b>INCOMING TRANSMISSION.</b> Greetings, traveler. You have landed in the United States with a
-finance degree and no idea where to park your saucer. Answer our probe's questions, and our
-scanners will find the Earth county that fits you best. There are no wrong answers.
-</div>
-""",
-        unsafe_allow_html=True,
-    )
+# ---------- step -1: the story ----------
+if step == -1:
+    st.iframe(story_intro(440), height=440)
+    if st.button("🚀  BEGIN MISSION: HELP ZIB FIND HIS NEW HOME", key="begin", width="stretch"):
+        st.session_state.step = 0
+        st.rerun()
+    st.caption("Use NEXT inside the screen to read Zib's story, or skip straight to the mission.")
     st.write("")
-    st.progress(0.0)
-    st.markdown(f'<div class="probe-count">PROBE 1 OF UP TO {len(QUESTIONS) + 1}</div>', unsafe_allow_html=True)
+    with st.expander("📖  How this works: the data, the weights, the fit score and the caveats"):
+        how_it_works(counties)
+
+# ---------- step 0: where is the family, picked on the viewport map ----------
+elif step == 0:
+    st.iframe(ufo_meter(0, len(QUESTIONS), "idle"), height=300)
+    ms, mc, ver = st.session_state.map_state, st.session_state.map_county, st.session_state.map_ver
+    if mc:
+        row = counties.loc[counties["fips"] == mc].iloc[0]
+        msg = f"{row['county']}, {row['state']}! Home signal acquired. Press LOCK ON below to continue."
+    elif ms:
+        msg = f"Ah, {ms}! Zooming my scanners in... Now click your family's county."
+    else:
+        msg = ("Greetings, human! Before I pick a landing zone: where does YOUR Earth family live? "
+               "Click a state on my viewport. I hear Earthlings visit family for something called Thanksgiving.")
     st.markdown('<div class="question">First, the home signal. Where does your Earth family live?</div>',
                 unsafe_allow_html=True)
-    c1, c2 = st.columns(2)
-    states = sorted(counties["state"].unique())
-    state = c1.selectbox("Family's state", states, index=None, placeholder="Pick a state")
-    in_state = counties[counties["state"] == state].sort_values("county") if state else counties.iloc[0:0]
-    county_name = c2.selectbox("Family's county", in_state["county"].tolist(), index=None,
-                               placeholder="Pick a county", disabled=state is None)
-    b1, b2 = st.columns(2)
-    if b1.button("📡  Lock on to this home signal", disabled=county_name is None):
-        st.session_state.family_fips = in_state.loc[in_state["county"] == county_name, "fips"].iloc[0]
+
+    with st.container(key="viewport"):
+        st.markdown(
+            '<div class="viewport-label"><span>◉ VIEWPORT 01 · TARGET: EARTH / NORTH AMERICA</span>'
+            f'<span class="blink">● {"SCANNING " + ms if ms else "LIVE"}</span></div>',
+            unsafe_allow_html=True,
+        )
+        if ms is None:
+            event = st.plotly_chart(state_map(), on_select="rerun", selection_mode="points",
+                                    key=f"smap{ver}", config={"displayModeBar": False}, width="stretch")
+            loc = clicked_location(event)
+            if loc:
+                st.session_state.map_state = loc
+                st.rerun()
+        else:
+            event = st.plotly_chart(county_map(ms, mc), on_select="rerun", selection_mode="points",
+                                    key=f"cmap{ver}{ms}", config={"displayModeBar": False}, width="stretch")
+            loc = clicked_location(event)
+            if loc and loc != mc:
+                st.session_state.map_county = loc
+                st.rerun()
+        st.iframe(console_strip(msg), height=150)
+
+    if mc:
+        st.markdown(f'<div class="lock">◎ TARGET: {row["county"].upper()}, {row["state"]}</div>',
+                    unsafe_allow_html=True)
+    b1, b2, b3 = st.columns(3)
+    if b1.button("📡  Lock on to this home signal", disabled=mc is None, width="stretch"):
+        st.session_state.family_fips = mc
         st.session_state.step = 1
         st.rerun()
-    if b2.button("🌌  I have no family on this planet"):
+    if b2.button("↩  Pick a different state", disabled=ms is None, width="stretch"):
+        st.session_state.map_state = None
+        st.session_state.map_county = None
+        st.session_state.map_ver += 1
+        st.rerun()
+    if b3.button("🌌  I have no family on this planet", width="stretch"):
         st.session_state.family_fips = None
         st.session_state.step = 1
         st.rerun()
-    st.write("")
+
+    with st.expander("📋  Prefer a list? Pick the state and county from menus (also covers Puerto Rico)"):
+        c1, c2 = st.columns(2)
+        states = sorted(counties["state"].unique())
+        state = c1.selectbox("Family's state", states, index=None, placeholder="Pick a state")
+        in_state = counties[counties["state"] == state].sort_values("county") if state else counties.iloc[0:0]
+        county_name = c2.selectbox("Family's county", in_state["county"].tolist(), index=None,
+                                   placeholder="Pick a county", disabled=state is None)
+        if st.button("Show it on the viewport", disabled=county_name is None):
+            st.session_state.map_state = state
+            st.session_state.map_county = in_state.loc[in_state["county"] == county_name, "fips"].iloc[0]
+            st.session_state.map_ver += 1
+            st.rerun()
     with st.expander("📖  How this works: the data, the weights, the fit score and the caveats"):
         how_it_works(counties)
 
 # ---------- steps 1..n: the trade-off questions ----------
 elif step <= len(questions):
     item = questions[step - 1]
-    st.progress(step / total_steps)
-    st.markdown(f'<div class="probe-count">PROBE {step + 1} OF {total_steps}</div>', unsafe_allow_html=True)
+    st.iframe(ufo_meter(step, len(questions), "dodge"), height=300)
     st.markdown(f'<div class="question" id="q{step}">{item["q"]}</div>', unsafe_allow_html=True)
     choices = [(t, f) for t, f in item["answers"] if f != "family" or st.session_state.family_fips]
     for i, (text, factor) in enumerate(choices):
@@ -389,12 +507,13 @@ elif step <= len(questions):
 # ---------- results ----------
 else:
     if not st.session_state.scanned:
-        bar = st.progress(0.0, text="Scanning 3,222 Earth counties...")
-        for i in range(1, 21):
-            time.sleep(0.05)
-            bar.progress(i / 20, text="Scanning 3,222 Earth counties...")
-        bar.empty()
+        # Light speed on its own run: the jump, blank space over the old question, then the results.
+        st.iframe(ufo_meter(len(questions), len(questions), "warp"), height=300)
+        for _ in range(12):
+            st.empty()
+        time.sleep(3.0)
         st.session_state.scanned = True
+        st.rerun()
 
     family_fips = st.session_state.family_fips
     keys = ["rent", "jobs", "edu"] + (["family"] if family_fips else [])
