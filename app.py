@@ -20,10 +20,11 @@ from ui_fx import console_strip, podium, story_intro, ufo_meter
 
 DATA = Path(__file__).parent / "data" / "county_table.csv"
 GEO = Path(__file__).parent / "data" / "counties_geo.json"
-WEATHER = Path(__file__).parent / "data" / "weather_monthly.csv"
 RENT_HISTORY = Path(__file__).parent / "data" / "rent_history.csv"
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 MONTH_LABELS = [m.capitalize() for m in MONTHS]
+TEMP_COLS = [f"temp_{m}" for m in MONTHS]
+DEFAULT_RANGE = (55, 80)
 
 # One entry per factor: column, plain label, unit, direction, source.
 # "lower" means a smaller value is better, "higher" means a larger one is.
@@ -32,8 +33,10 @@ FACTORS = {
                  better="lower", source="Zillow, September 2026"),
     "jobs": dict(col="job_growth_pct", label="Job growth", unit="% change in employed residents, 2018 to 2023",
                  better="higher", source="USDA Economic Research Service, 2023"),
-    "edu": dict(col="some_college_pct", label="Educated neighbors", unit="% of adults 25 to 44 with some college",
+    "edu": dict(col="some_college_pct", label="Education", unit="% of adults 25 to 44 with some college",
                 better="higher", source="County Health Rankings, 2025"),
+    "weather": dict(col="comfy_months", label="Comfortable weather", unit="months a year inside your comfortable range",
+                    better="higher", source="NOAA nClimDiv county temperatures, 2015 to 2024"),
     "family": dict(col="family_miles", label="Close to family", unit="miles to your family's county",
                    better="lower", source="Census county gazetteer, 2025"),
 }
@@ -50,7 +53,8 @@ QUESTIONS = [
          q="Which ONE of these matters most to you when choosing where to live?", answers=[
              ("Low rent", "rent"),
              ("Strong job growth in the area", "jobs"),
-             ("Neighbors with a college education", "edu"),
+             ("A highly educated population (more adults with some college)", "edu"),
+             ("Comfortable weather most of the year", "weather"),
              ("Living close to my family", "family"),
          ]),
     dict(kind="choice", zib="Zib has seen both on Earth TV and still can't decide.",
@@ -58,6 +62,8 @@ QUESTIONS = [
              ("City A: rent is cheap, but local job growth is slow", "rent"),
              ("City B: rent is higher, but local jobs are growing fast", "jobs"),
          ]),
+    dict(kind="range", zib="On Krelloq-7, summer is 900 °F. Zib has no idea what humans like.",
+         q="What range of temperatures feels comfortable to you?"),
     dict(kind="rank", zib="Zib's computer only understands neat lists.",
          q="Rank these factors from most important to least important."),
     dict(kind="choice", family=True, zib="Zib's mother lives 40 light-years away. He gets it.",
@@ -65,10 +71,15 @@ QUESTIONS = [
              ("Yes, lower rent is worth the extra distance", "rent"),
              ("No, I'd pay more to stay close to family", "family"),
          ]),
-    dict(kind="choice", zib="Zib wants someone nearby to talk spreadsheets with.",
-         q="Which neighborhood sounds better to you?", answers=[
-             ("Lots of college-educated neighbors, but higher rent", "edu"),
-             ("Fewer college-educated neighbors, but lower rent", "rent"),
+    dict(kind="choice", zib="Zib wants coworkers who can talk spreadsheets.",
+         q="Which county sounds better for your career?", answers=[
+             ("Most adults there have some college education, but job growth is slow", "edu"),
+             ("Fewer adults have college education, but jobs are growing fast", "jobs"),
+         ]),
+    dict(kind="choice", zib="Zib's saucer has no air conditioning.",
+         q="Which trade-off would you rather make?", answers=[
+             ("Mild weather most of the year, but higher rent", "weather"),
+             ("Harsh summers or winters, but lower rent", "rent"),
          ]),
     dict(kind="scale", zib="Fine-tune Zib's scanners: one dial per factor.",
          q="How important is each factor to you?"),
@@ -77,19 +88,26 @@ QUESTIONS = [
              ("Yes, career growth comes first", "jobs"),
              ("No, I'd look for a job closer to home", "family"),
          ]),
+    dict(kind="choice", zib="Zib can only pick one upgrade for his new home.",
+         q="Which would you rather have where you live?", answers=[
+             ("A county where most adults have some college education", "edu"),
+             ("A county with comfortable temperatures most of the year", "weather"),
+         ]),
     dict(kind="choice", zib="Last question before Zib fires up the engines.",
          q="Which of these would bother you the most?", answers=[
              ("Spending a big share of my paycheck on rent", "rent"),
              ("Living where good jobs are hard to find", "jobs"),
              ("Being far away from my family", "family"),
-             ("Having few neighbors who went to college", "edu"),
+             ("Living where few adults went to college", "edu"),
+             ("Months of weather that is too hot or too cold", "weather"),
          ]),
 ]
 
 PERSONAS = {
     "rent": ("THE THRIFTY SAUCER", "You came to Earth to stack credits, not to hand them to landlords."),
     "jobs": ("THE HYPERDRIVE HUSTLER", "You follow the hiring beacons wherever they blink."),
-    "edu": ("THE BRAIN COLLECTOR", "You want neighbors who can keep up with your spreadsheets."),
+    "edu": ("THE BRAIN COLLECTOR", "You want to live where people kept learning after high school."),
+    "weather": ("THE CLIMATE CONNOISSEUR", "Krelloq-7 hits 900 °F in summer. You'd like something nicer."),
     "family": ("THE HOMING BEACON", "No galaxy is worth missing the family feast."),
 }
 
@@ -189,8 +207,10 @@ iframe { border: none; }
 )
 
 
+# Each loader takes the file's last-changed time, so a rebuilt data file is read again
+# instead of an old copy kept in Streamlit's cache.
 @st.cache_data
-def load_counties():
+def load_counties(changed=None):
     return pd.read_csv(DATA, dtype={"fips": str})
 
 
@@ -228,18 +248,13 @@ def restart(story=False):
 
 
 @st.cache_data
-def load_geo():
+def load_geo(changed=None):
     with open(GEO, encoding="utf-8") as f:
         return json.load(f)
 
 
 @st.cache_data
-def load_weather():
-    return pd.read_csv(WEATHER, dtype={"fips": str})
-
-
-@st.cache_data
-def load_rent_history():
+def load_rent_history(changed=None):
     return pd.read_csv(RENT_HISTORY, dtype={"fips": str})
 
 
@@ -253,10 +268,25 @@ def tally(answers, keys):
             n = len(a["order"])
             for i, k in enumerate(a["order"]):
                 parts[k]["rank"] += n - 1 - i
-        else:
+        elif a["kind"] == "scale":
             for k, v in a["values"].items():
                 parts[k]["scale"] += v
     return parts
+
+
+def comfy_months(data, lo, hi):
+    """Number of months (0 to 12) whose 2015-2024 average temperature is inside lo..hi deg F (ends included).
+    Counties without NOAA temperatures get a blank, not 0."""
+    temps = data[TEMP_COLS]
+    return ((temps >= lo) & (temps <= hi)).sum(axis=1).where(temps.notna().all(axis=1))
+
+
+def chosen_range(answers):
+    """The comfortable temperature range from the quiz, or the default if not answered."""
+    for a in reversed(answers):
+        if a["kind"] == "range":
+            return a["lo"], a["hi"]
+    return DEFAULT_RANGE
 
 
 MAP_COLORS = [[0, "#14361d"], [1, "#7CFF6B"]]
@@ -271,7 +301,7 @@ def style_map(fig, height):
 
 def state_map():
     """All states, glowing on the viewport. Clicking one picks it."""
-    states = sorted(s for s in load_counties()["state"].unique() if s != "PR")
+    states = sorted(s for s in load_counties(DATA.stat().st_mtime)["state"].unique() if s != "PR")
     fig = go.Figure(go.Choropleth(
         locations=states, z=[1] * len(states), locationmode="USA-states", colorscale=MAP_COLORS,
         zmin=0, zmax=2, showscale=False, marker_line_color="#7CFF6B", marker_line_width=1.5,
@@ -283,7 +313,7 @@ def state_map():
 
 def county_map(state, selected):
     """One state's counties, zoomed in. The selected county glows bright green."""
-    feats = [f for f in load_geo()["features"] if f["properties"]["state"] == state]
+    feats = [f for f in load_geo(GEO.stat().st_mtime)["features"] if f["properties"]["state"] == state]
     ids = [f["id"] for f in feats]
     fig = go.Figure(go.Choropleth(
         geojson={"type": "FeatureCollection", "features": feats}, locations=ids, featureidkey="id",
@@ -316,7 +346,7 @@ REGIONS = {
     "West": ["AZ", "CO", "ID", "MT", "NV", "NM", "UT", "WY", "AK", "CA", "HI", "OR", "WA"],
     "Puerto Rico": ["PR"],
 }
-FACTOR_COLORS = {"rent": "#7CFF6B", "jobs": "#C9A8FF", "edu": "#4FD1FF", "family": "#FFB86B"}
+FACTOR_COLORS = {"rent": "#7CFF6B", "jobs": "#C9A8FF", "edu": "#4FD1FF", "weather": "#FFD166", "family": "#FFB86B"}
 
 
 def fmt(key, v):
@@ -324,7 +354,7 @@ def fmt(key, v):
     if pd.isna(v):
         return "no reading"
     return {"rent": f"${v:,.0f} per month", "jobs": f"{v:+.1f}%", "edu": f"{v:.1f}%",
-            "family": f"{v:,.0f} miles"}[key]
+            "weather": f"{v:.0f} of 12 months", "family": f"{v:,.0f} miles"}[key]
 
 
 def style_fig(fig, height):
@@ -356,17 +386,20 @@ def score_pool(data, active):
 def how_it_works(counties):
     """The methodology page. Every number on it is computed from the data when the page loads."""
     n = len(counties)
-    have = {k: int(counties[f["col"]].notna().sum()) for k, f in FACTORS.items() if k != "family"}
-    all3 = int(counties[[FACTORS[k]["col"] for k in have]].notna().all(axis=1).sum())
+    have = {k: int(counties[FACTORS[k]["col"]].notna().sum()) for k in ("rent", "jobs", "edu")}
+    have["weather"] = int(counties[TEMP_COLS].notna().all(axis=1).sum())
+    all3 = int(counties[[FACTORS[k]["col"] for k in ("rent", "jobs", "edu")]].notna().all(axis=1).sum())
     pr = counties[counties["state"] == "PR"]
     extreme = counties[counties["job_growth_pct"].abs() > 50]
     top_job = counties.loc[counties["job_growth_pct"].idxmax()]
     choice_qs = [q for q in QUESTIONS if q["kind"] == "choice"]
     offered = {k: sum(any(f == k for _, f in q["answers"]) for q in choice_qs) for k in FACTORS}
     no_family = [q for q in QUESTIONS if not q.get("family")]
-    wx, rh = load_weather(), load_rent_history()
+    rh = load_rent_history(RENT_HISTORY.stat().st_mtime)
     ct = counties[counties["state"] == "CT"]
-    wx_missing = counties[~counties["fips"].isin(wx["fips"])]["state"].value_counts()
+    wx_missing = counties[counties[TEMP_COLS].isna().any(axis=1)]["state"].value_counts()
+    benton = counties[counties["fips"] == "05007"].iloc[0]
+    benton_months = int(comfy_months(benton.to_frame().T, *DEFAULT_RANGE).iloc[0])
 
     st.subheader("How this works")
     st.markdown(
@@ -382,8 +415,12 @@ factor below was downloaded from its source and joined to that list by the 5-dig
          "Zillow, September 2026", f"{have['rent']:,}"],
         ["Job growth", "Change in the number of employed residents from 2018 to 2023, in percent", "higher",
          "USDA Economic Research Service, county unemployment data (2023 release)", f"{have['jobs']:,}"],
-        ["Educated neighbors", "Share of adults aged 25 to 44 with some education after high school, in percent",
+        ["Education", "Share of adults aged 25 to 44 with some education after high school, in percent",
          "higher", "County Health Rankings & Roadmaps, 2025 release", f"{have['edu']:,}"],
+        ["Comfortable weather", "Number of months (0 to 12) whose average temperature over 2015 to 2024 falls "
+         "inside the comfortable range you choose in the quiz", "more months",
+         "NOAA nClimDiv county average temperature, 2015 to 2024 (file version dated December 7, 2026)",
+         f"{have['weather']:,}"],
         ["Close to family", "Straight-line distance from each county's center point to the center of your "
          "family's county, in miles", "closer", "Census Bureau county gazetteer, 2025", f"{n:,}"],
     ], columns=["Factor", "What it measures", "Better when", "Source and date", "Counties with a value"])
@@ -392,11 +429,16 @@ factor below was downloaded from its source and joined to that list by the 5-dig
                "data came from, and how many of the counties have a value for it.")
     st.markdown(
         f"""
+**How the weather factor is built.** The county table holds each county's average temperature for
+each calendar month, averaged over the ten years 2015 to 2024 (NOAA's nClimDiv county file). NOAA
+numbers the states in its own alphabetical order (Arkansas is 03, but 05 in Census codes), so each NOAA
+state code was translated to the Census code before joining; {have['weather']:,} of {n:,} counties got
+values. When you pick a comfortable range in the quiz, the site counts, for every county, how many of
+its 12 months fall inside that range, ends included. For example, with the default range of
+{DEFAULT_RANGE[0]} to {DEFAULT_RANGE[1]} °F, Benton County, Arkansas (January {benton['temp_jan']:.1f} °F,
+July {benton['temp_jul']:.1f} °F) has **{benton_months}** comfortable months.
+
 **Extra data on the comparison and map tabs** (shown for comparison only; it does not change the fit score):
-- **Weather:** average temperature of each month over 2015 to 2024, from NOAA's nClimDiv county
-  temperature file (version dated December 7, 2026). NOAA numbers states in its own alphabetical order
-  (Arkansas is 03, but 05 in Census codes), so each NOAA state code was translated to the Census code
-  before joining. {len(wx):,} of {n:,} counties have a value.
 - **Rent over time:** Zillow's typical monthly rent for every month from January 2015 to September 2026,
   for the {len(rh):,} counties Zillow covers.
 - **Map outlines:** Census Bureau 2025 cartographic boundary file for counties (1:20,000,000 scale).
@@ -407,10 +449,11 @@ factor below was downloaded from its source and joined to that list by the 5-dig
         f"""
 **How your answers become weights.** The quiz has {len(QUESTIONS)} questions ({len(no_family)} if you
 have no family to be near, because the family questions and family answers are skipped). There are
-three kinds, and each gives points to factors:
+three kinds that give points to factors, plus one question that sets your comfortable temperature range
+(it gives no points; it decides how the weather factor is measured):
 - **Multiple choice** ({len(choice_qs)} questions): your answer gives **1 point** to the factor it names.
 - **Ranking** (1 question): you put the factors in order. Last place gets 0 points and each place higher
-  gets 1 more, so with four factors the order is worth **3, 2, 1 and 0** points (with three: 2, 1, 0).
+  gets 1 more, so with five factors the order is worth **4, 3, 2, 1 and 0** points (with four: 3, 2, 1, 0).
 - **Importance ratings** (1 question): you rate each factor. *Not important* = 0, *Somewhat important*
   = 1, *Very important* = 2 and *Essential* = 3 points.
 
@@ -428,8 +471,9 @@ average fit across the state's ranked counties.
 1. Keep only the counties that have a value on every factor with a weight above 0.
 2. Give each kept county a **percentile score** from 0 to 100 on each factor. When lower is better
    (rent, distance), the score is the percent of kept counties whose value is at or above the
-   county's own. When higher is better (job growth, education), it is the percent at or below.
-   The best county on a factor scores 100.
+   county's own. When higher is better (job growth, education, comfortable months), it is the percent
+   at or below. The best county on a factor scores 100, and tied counties share the same score (many
+   counties have the same number of comfortable months).
 3. The **fit score** is the weighted average of those percentile scores:
    (weight₁ × score₁ + weight₂ × score₂ + …) ÷ (weight₁ + weight₂ + …).
 """
@@ -465,14 +509,16 @@ Its fit score is (3 × {b['score_rent']:.1f} + 2 × {b['score_jobs']:.1f} + 1 ×
   one extreme value from swamping the others, but such counties can still rank high.
 - **Scores are relative.** A percentile score compares a county only with the other counties kept in
   your ranking, so the same county can score differently for different visitors.
-- **The data years differ:** rent is from September 2026, job growth covers 2018 to 2023, and the
-  2025 education figures come from survey data collected in earlier years.
+- **The data years differ:** rent is from September 2026, job growth covers 2018 to 2023, weather
+  averages 2015 to 2024, and the 2025 education figures come from survey data collected in earlier years.
+- **Monthly averages hide daily swings.** A month that averages 70 °F can still have very hot afternoons
+  and cold nights, and humidity is not measured.
 - **Distance is a straight line** between county center points, not driving distance or time.
 - **The multiple-choice questions are not perfectly balanced.** Rent appears as an answer in
-  {offered['rent']} of them, job growth in {offered['jobs']}, education in {offered['edu']} and family in
-  {offered['family']}, so a visitor who answers at random leans toward rent. The ranking and importance
-  questions treat every factor the same way.
-- **Weather is missing for {n - len(wx):,} counties:** {", ".join(f"{st_} ({c})" for st_, c in wx_missing.items())}.
+  {offered['rent']} of them, job growth in {offered['jobs']}, education in {offered['edu']}, weather in
+  {offered['weather']} and family in {offered['family']}, so a visitor who answers at random leans slightly
+  toward rent and job growth. The ranking and importance questions treat every factor the same way.
+- **Weather is missing for {n - have['weather']:,} counties:** {", ".join(f"{st_} ({c})" for st_, c in wx_missing.items())}.
   NOAA does not cover Puerto Rico and still reports Connecticut by its 8 old counties, which do not match
   the 9 planning regions in the 2025 codes.
 - **Connecticut** uses its 9 planning regions as county equivalents in the 2025 codes. Zillow and USDA
@@ -484,7 +530,7 @@ Its fit score is (3 × {b['score_rent']:.1f} + 2 × {b['score_jobs']:.1f} + 1 ×
     )
 
 
-counties = load_counties()
+counties = load_counties(DATA.stat().st_mtime)
 if "step" not in st.session_state:
     restart(story=True)
 
@@ -580,7 +626,7 @@ elif step == 0:
 # ---------- steps 1..n: the questions ----------
 elif step <= len(questions):
     item = questions[step - 1]
-    keys_now = ["rent", "jobs", "edu"] + (["family"] if st.session_state.family_fips else [])
+    keys_now = ["rent", "jobs", "edu", "weather"] + (["family"] if st.session_state.family_fips else [])
     st.iframe(ufo_meter(step, len(questions), "dodge"), height=300)
     st.markdown(f'<div class="probe-count">👽 ZIB ASKS · QUESTION {step} OF {len(questions)}</div>',
                 unsafe_allow_html=True)
@@ -597,6 +643,16 @@ elif step <= len(questions):
         for i, (text, factor) in enumerate(choices):
             if st.button(text, key=f"s{step}a{i}", width="stretch"):
                 answer(dict(kind="choice", factor=factor))
+
+    elif item["kind"] == "range":
+        lo, hi = st.slider("Comfortable monthly average temperature (°F)", 20, 100, DEFAULT_RANGE,
+                           key=f"range{step}")
+        months = comfy_months(counties, lo, hi)
+        st.caption(f"A month counts as comfortable when its average temperature over 2015 to 2024 is between "
+                   f"{lo} and {hi} °F. With this range the typical county has {months.median():.0f} comfortable "
+                   f"months a year, and {int((months == 12).sum()):,} counties have all 12.")
+        if st.button("✅  Confirm my range", key=f"range_ok{step}", width="stretch"):
+            answer(dict(kind="range", lo=lo, hi=hi))
 
     elif item["kind"] == "rank":
         n = len(keys_now)
@@ -616,7 +672,7 @@ elif step <= len(questions):
 
     else:  # scale
         values = {}
-        cols = st.columns(len(keys_now))
+        cols = st.columns(3) + st.columns(3)
         for col, k in zip(cols, keys_now):
             with col:
                 level = st.select_slider(FACTORS[k]["label"], IMPORTANCE, value="Somewhat important",
@@ -645,7 +701,8 @@ else:
         st.rerun()
 
     family_fips = st.session_state.family_fips
-    keys = ["rent", "jobs", "edu"] + (["family"] if family_fips else [])
+    keys = ["rent", "jobs", "edu", "weather"] + (["family"] if family_fips else [])
+    lo, hi = chosen_range(st.session_state.answers)
     parts = tally(st.session_state.answers, keys)
     points = {k: sum(parts[k].values()) for k in keys}
     active = {k: p for k, p in points.items() if p > 0}
@@ -674,6 +731,7 @@ else:
         data["family_miles"] = miles_between(home["lat"], home["lon"], data["lat"], data["lon"])
     else:
         data["family_miles"] = np.nan
+    data["comfy_months"] = comfy_months(data, lo, hi)
     pool = score_pool(data, active)
 
     tab_rank, tab_cmp, tab_map, tab_how = st.tabs(
@@ -691,7 +749,8 @@ else:
             beat_line = (f" It edges out #2, {second['place']}, by {best['fit'] - second['fit']:.1f} "
                          f"point{'s' if round(best['fit'] - second['fit'], 1) != 1 else ''}.")
         facts = " · ".join(fmt(k, best[FACTORS[k]["col"]]) + " " + {"rent": "rent", "jobs": "job growth",
-                           "edu": "with some college", "family": "from family"}[k] for k in keys)
+                           "edu": "with some college", "weather": f"at {lo} to {hi} °F",
+                           "family": "from family"}[k] for k in keys)
         st.markdown(
             f'<div class="verdict"><div class="probe-count">🏆 ZIB\'S VERDICT</div>'
             f'Your best fit is <b>{best["place"]}</b>, with a fit score of <b>{best["fit"]:.1f}</b> out of 100: '
@@ -755,7 +814,8 @@ else:
             shown = sel.head(n_show).copy()
             shown["medal_rank"] = shown["rank"].map(lambda r: f"{MEDALS.get(r, '')} {r:,}".strip())
             shown["here"] = range(1, len(shown) + 1)
-            table_cols = ["medal_rank", "here", "place", "fit", "rent_sep2026", "job_growth_pct", "some_college_pct"]
+            table_cols = ["medal_rank", "here", "place", "fit", "rent_sep2026", "job_growth_pct", "some_college_pct",
+                          "comfy_months"]
             if family_fips:
                 table_cols.append("family_miles")
             st.dataframe(
@@ -770,6 +830,7 @@ else:
                     "rent_sep2026": st.column_config.NumberColumn("Rent ($/month)", format="$%.0f"),
                     "job_growth_pct": st.column_config.NumberColumn("Job growth (%)", format="%.1f%%"),
                     "some_college_pct": st.column_config.NumberColumn("Some college (%)", format="%.1f%%"),
+                    "comfy_months": st.column_config.NumberColumn(f"Comfortable months ({lo}-{hi} °F)", format="%d of 12"),
                     "family_miles": st.column_config.NumberColumn("Miles to family", format="%.0f mi"),
                 },
             )
@@ -780,6 +841,10 @@ else:
                 f"the national top 3); the next column is its place within {where}. The best fit in {where} is "
                 f"{top_here['place']}, #{top_here['rank']:,} nationally with a fit score of {top_here['fit']:.1f}."
             )
+            out_cols = ["rank", "fips", "county", "state", "fit"] + [FACTORS[k]["col"] for k in keys] + \
+                       [f"score_{k}" for k in active]
+            st.download_button("⬇  Download your full ranking (CSV)", pool[out_cols].round(2).to_csv(index=False),
+                               file_name="zib_county_ranking.csv", mime="text/csv")
 
         # chart: what drives each shown county's fit score
         bars = shown.head(25).iloc[::-1]
@@ -867,13 +932,29 @@ else:
     # ----- comparison -----
     with tab_cmp:
         st.subheader("Compare two counties")
-        st.caption(f"Pick any two of the {len(pool):,} counties in your ranking.")
-        options = pool["place"].tolist()
-        c1, c2 = st.columns(2)
-        a_name = c1.selectbox("First county", options, index=0, key="cmp_a")
-        b_name = c2.selectbox("Second county", options, index=min(1, len(options) - 1), key="cmp_b")
-        a = pool[pool["place"] == a_name].iloc[0]
-        b = pool[pool["place"] == b_name].iloc[0]
+        st.caption(f"Pick any two of the {len(pool):,} counties in your ranking: first the state, then the "
+                   f"county. It starts with your #1 and #2.")
+        pool_states = sorted(pool["state"].unique())
+
+        def pick_county(col, label, default, key):
+            """Pick a state, then a county in it (A to Z, with its rank). Starts on the default county."""
+            with col:
+                st.markdown(f"**{label}**")
+                s1, s2 = st.columns([1, 2.2])
+                stt = s1.selectbox("State", pool_states, index=pool_states.index(default["state"]),
+                                   key=f"{key}_state")
+                opts = pool[pool["state"] == stt].sort_values("county")
+                names = dict(zip(opts["fips"], opts["county"] + "   (#" + opts["rank"].map("{:,}".format) + ")"))
+                ids = opts["fips"].tolist()
+                fips = s2.selectbox("County (A to Z, #rank)", ids, format_func=names.get,
+                                    index=ids.index(default["fips"]) if default["fips"] in ids else 0,
+                                    key=f"{key}_county_{stt}")
+                return pool[pool["fips"] == fips].iloc[0]
+
+        c1, c2 = st.columns(2, gap="large")
+        a = pick_county(c1, "First county", pool.iloc[0], "cmp_a")
+        b = pick_county(c2, "Second county", pool.iloc[min(1, len(pool) - 1)], "cmp_b")
+        a_name, b_name = a["place"], b["place"]
         if a_name == b_name:
             st.info("You picked the same county twice. Choose a different second county.")
         else:
@@ -941,7 +1022,7 @@ else:
             # chart 2 and 3: rent over time and weather
             r1, r2 = st.columns(2)
             with r1:
-                hist = load_rent_history()
+                hist = load_rent_history(RENT_HISTORY.stat().st_mtime)
                 fig = go.Figure()
                 for c, color in ((a, "#7CFF6B"), (b, "#C9A8FF")):
                     row = hist[hist["fips"] == c["fips"]]
@@ -966,19 +1047,18 @@ else:
                 st.caption("Each line is the typical monthly rent Zillow observed for that county; a line starts "
                            "when Zillow began reporting the county. " + "; ".join(starts) + ".")
             with r2:
-                wx = load_weather()
                 fig = go.Figure()
-                fig.add_hrect(y0=60, y1=80, fillcolor="#7CFF6B", opacity=0.07, line_width=0,
-                              annotation_text="60 to 80 °F", annotation_position="top left")
+                fig.add_hrect(y0=lo, y1=hi, fillcolor="#7CFF6B", opacity=0.08, line_width=0,
+                              annotation_text=f"your range: {lo} to {hi} °F", annotation_position="top left")
                 summary = []
                 for c, color in ((a, "#7CFF6B"), (b, "#C9A8FF")):
-                    row = wx[wx["fips"] == c["fips"]]
-                    if len(row):
-                        temps = row[MONTHS].iloc[0]
+                    if pd.notna(c["temp_jan"]):
+                        temps = pd.Series(c[TEMP_COLS].astype(float).values, index=MONTHS)
                         fig.add_scatter(x=MONTH_LABELS, y=temps.values, mode="lines+markers", name=c["place"],
                                         line=dict(color=color, width=3), marker=dict(symbol="square", size=8),
                                         hovertemplate="%{x}: %{y:.1f} °F<extra>" + c["place"] + "</extra>")
-                        summary.append(f"{c['place']}: {temps.mean():.1f} °F average, "
+                        summary.append(f"{c['place']}: {fmt('weather', c['comfy_months'])} comfortable, "
+                                       f"{temps.mean():.1f} °F average, "
                                        f"{temps.max():.1f} °F in {MONTH_LABELS[temps.values.argmax()]}, "
                                        f"{temps.min():.1f} °F in {MONTH_LABELS[temps.values.argmin()]}")
                     else:
@@ -986,23 +1066,24 @@ else:
                 fig.update_layout(title="Average temperature by month, 2015 to 2024",
                                   yaxis_title="Average temperature (°F)", xaxis_title="Month (NOAA)")
                 st.plotly_chart(style_fig(fig, 380), width="stretch")
-                both = [wx.loc[wx["fips"] == c["fips"], MONTHS] for c in (a, b)]
                 extra = ""
-                if all(len(x) for x in both):
-                    ta, tb = both[0].iloc[0], both[1].iloc[0]
+                if pd.notna(a["temp_jan"]) and pd.notna(b["temp_jan"]):
+                    ta, tb = a[TEMP_COLS].astype(float), b[TEMP_COLS].astype(float)
                     warmer = a_name if ta.mean() > tb.mean() else b_name
                     swing = a_name if (ta.max() - ta.min()) > (tb.max() - tb.min()) else b_name
                     extra = (f" {warmer} is warmer over the year by {abs(ta.mean() - tb.mean()):.1f} °F on average, "
                              f"and {swing} has the bigger swing between summer and winter.")
                 st.caption("Each line is the county's average temperature in each month, averaged over the ten "
-                           "years 2015 to 2024; the shaded band marks a mild 60 to 80 °F. " + " · ".join(summary)
+                           f"years 2015 to 2024; the shaded band is your comfortable range ({lo} to {hi} °F), and "
+                           "the months inside it are the ones the weather factor counts. " + " · ".join(summary)
                            + "." + extra)
-            st.caption("Rent history and weather are shown for comparison only; they do not change the fit score.")
+            st.caption("The rent history is shown for comparison only. Rent in the fit score is the September "
+                       "2026 value, and the weather factor counts the months inside your range.")
 
     # ----- map -----
     with tab_map:
         st.subheader("Fit score across the country")
-        geo = load_geo()["features"]
+        geo = load_geo(GEO.stat().st_mtime)["features"]
         ranked_ids = set(pool["fips"])
         feats_ranked = {"type": "FeatureCollection", "features": [f for f in geo if f["id"] in ranked_ids]}
         feats_other = {"type": "FeatureCollection", "features": [f for f in geo if f["id"] not in ranked_ids]}
@@ -1021,7 +1102,8 @@ else:
         custom = np.stack([pool["place"], pool["rank"].astype(str),
                            pool["rent_sep2026"].map(lambda v: fmt("rent", v)),
                            pool["job_growth_pct"].map(lambda v: fmt("jobs", v)),
-                           pool["some_college_pct"].map(lambda v: fmt("edu", v))], axis=-1)
+                           pool["some_college_pct"].map(lambda v: fmt("edu", v)),
+                           pool["comfy_months"].map(lambda v: fmt("weather", v))], axis=-1)
         fig.add_choropleth(
             geojson=feats_ranked, featureidkey="id", locations=pool["fips"], z=pool["fit"],
             zmin=float(pool["fit"].min()), zmax=float(pool["fit"].max()),
@@ -1030,7 +1112,7 @@ else:
             colorbar=dict(title=dict(text="Fit score"), thickness=12, len=0.55, x=1.0),
             hovertemplate=("<b>%{customdata[0]}</b><br>Rank #%{customdata[1]} · fit score %{z:.1f}"
                            "<br>Rent: %{customdata[2]}<br>Job growth: %{customdata[3]}"
-                           "<br>Some college: %{customdata[4]}<extra></extra>"),
+                           "<br>Some college: %{customdata[4]}<br>Comfortable months: %{customdata[5]}<extra></extra>"),
         )
         fig.add_choropleth(
             geojson=feats_top3, featureidkey="id", locations=top3["fips"], z=[1] * len(top3),
