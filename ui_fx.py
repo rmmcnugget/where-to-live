@@ -10,7 +10,7 @@ FONT = "@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&fam
 SPRITES_JS = r"""
 const PAL = {
   D:'#8EF9FF', d:'#3FB6C9', A:'#7CFF6B', a:'#3E9E36', K:'#05060F', W:'#FFFFFF',
-  M:'#B7BEDF', m:'#6B739C', L:'#FFD166', P:'#FF6BD6', G:'#8C8FA3', g:'#5A5D70', O:'#FFB86B'
+  M:'#B7BEDF', m:'#6B739C', L:'#FFD166', P:'#FF6BD6', G:'#8C8FA3', g:'#5A5D70', O:'#FFB86B', R:'#FF4D4D', r:'#8B1E3F'
 };
 // Zib's saucer: glass dome with Zib inside (three eyes), metal hull, blinking lights.
 const UFO = [
@@ -34,6 +34,29 @@ const ROCK = [
   ".GGGGGGgG.",
   "..GGGGGG.."
 ];
+const ENEMY = [
+  "....RRRRRR....",
+  "..RRrrrrrrRR..",
+  "RRrrLrrrrLrrRR",
+  "RRRRRRRRRRRRRR",
+  ".rR..rRRr..Rr.",
+  "..r........r.."
+];
+function solarFlare(ctx, cx, reach, t) {
+  // a pixel sun peeking in from the top edge, with a flare that lashes down toward the flight path
+  const R = 14;
+  for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) {
+    const d = Math.sqrt(x*x + y*y); if (d > R) continue;
+    ctx.fillStyle = d > R - 2 ? '#FF6BD6' : ((x*3 + y*5 + Math.floor(t*6)) % 7 === 0 ? '#FFFFFF' : (d < R*0.6 ? '#FFD166' : '#FFB86B'));
+    ctx.fillRect(Math.round(cx + x), Math.round(-5 + y), 1, 1);
+  }
+  const len = reach * (0.55 + 0.45 * Math.sin(t*5));
+  for (let k = 0; k < len; k++) {
+    const x = cx + Math.sin(k/5 + t*8) * 4;
+    ctx.fillStyle = k % 3 === 0 ? '#FFFFFF' : (k % 2 ? '#FFD166' : '#FF6BD6');
+    ctx.fillRect(Math.round(x) - 1, 8 + k, 3, 1);
+  }
+}
 function sprite(ctx, rows, x, y, s, swap) {
   rows.forEach((r, j) => { for (let i = 0; i < r.length; i++) {
     let ch = r[i]; if (ch === '.') continue;
@@ -62,7 +85,7 @@ function makeStars(n, W, H) {
 def ufo_meter(step, total, mode, height=300):
     """The progress meter. mode: 'idle' (UFO waits at the start), 'dodge' (fly from the
     previous checkpoint to this one around an obstacle) or 'warp' (light speed to the results)."""
-    obstacle = "hole" if step % 2 == 0 else "rock"
+    obstacle = ["ship", "rock", "hole", "flare"][step % 4]
     cfg = json.dumps(dict(step=step, total=total, mode=mode, obstacle=obstacle))
     return f"""
 <style>{FONT}
@@ -90,10 +113,10 @@ const M = 14, U = 32, cy = Math.floor(H*0.42);
 const px = k => M + (W - 2*M - U - 26) * k / CFG.total;
 const ease = t => t < .5 ? 2*t*t : 1 - Math.pow(-2*t + 2, 2)/2;
 const x0 = px(Math.max(CFG.step - 1, 0)), x1 = px(CFG.step);
-const ox = (x0 + x1)/2 + U/2, dir = (CFG.step % 2) ? -1 : 1;
+const ox = (x0 + x1)/2 + U/2, dir = {{rock: -1, hole: 1, flare: 1, ship: -1}}[CFG.obstacle];
 const DUR = CFG.mode === 'warp' ? 2800 : 1500;
 left.textContent = CFG.mode === 'warp' ? 'MISSION COMPLETE' :
-  (CFG.step === 0 ? 'LAUNCH PAD · PROBE 1/' + (CFG.total + 1) : 'PROBE ' + (CFG.step + 1) + '/' + (CFG.total + 1));
+  (CFG.step === 0 ? 'LAUNCH PAD · FAMILY CHECK' : 'QUESTION ' + CFG.step + ' OF ' + CFG.total);
 const t0 = performance.now();
 
 function earth(x, y, R) {{
@@ -131,9 +154,18 @@ function frame(now) {{
   let ux, uy;
   if (CFG.mode === 'dodge') {{
     if (CFG.obstacle === 'hole') blackHole(ctx, Math.round(ox), cy + 8, 11, now/1000);
+    else if (CFG.obstacle === 'flare') solarFlare(ctx, Math.round(ox), cy + 14, now/1000);
+    else if (CFG.obstacle === 'ship') {{
+      const sx = ox + 4 + Math.sin(now/400) * 3, sy = cy + 4 + Math.round(Math.sin(now/250) * 2);
+      for (let i = 0; i < 4; i++) {{  // laser bolts fired along the flight path
+        const lx = sx - ((now/4 + i*30) % 120);
+        ctx.fillStyle = i % 2 ? '#FF4D4D' : '#FFD166'; ctx.fillRect(Math.round(lx), cy + 9, 6, 1);
+      }}
+      sprite(ctx, ENEMY, sx, sy, 2, Math.floor(now/150) % 2 ? {{L: 'W'}} : null);
+    }}
     else sprite(ctx, ROCK, ox - 10, cy - 1 + Math.sin(now/300)*2, 2);
     ux = x0 + (x1 - x0) * e; uy = cy + dir * Math.sin(Math.PI * e) * 30;
-    if (t > 0.55) {{ right.textContent = CFG.obstacle === 'hole' ? 'BLACK HOLE DODGED!' : 'ASTEROID DODGED!'; right.style.opacity = 1; }}
+    if (t > 0.55) {{ right.textContent = {{rock: 'ASTEROID DODGED!', hole: 'BLACK HOLE DODGED!', flare: 'SOLAR FLARE AVOIDED!', ship: 'ENEMY SHIP EVADED!'}}[CFG.obstacle]; right.style.opacity = 1; }}
     track(Math.max(CFG.step - 1, 0) + e);
   }} else if (warp) {{
     const shake = t < 0.3 ? (Math.random() - .5) * 2 : 0;

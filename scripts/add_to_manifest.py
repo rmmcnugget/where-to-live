@@ -7,6 +7,7 @@ Row count = data rows, not counting the header line.
   CSV:  records parsed by the csv module, minus the header.
   ZIP:  lines of the single text file inside, minus the header;
         for a shapefile zip, the number of shapes (one per county).
+  NOAA climdiv files (fixed width, no header): every non-blank line.
   XLSX: rows of the first sheet below its header row that have two or
         more filled cells (title and footnote lines fill only one cell).
 """
@@ -71,7 +72,11 @@ def main(pulls):
                 continue
             path = os.path.join(RAW, name)
             low = name.lower()
-            rows = xlsx_rows(path) if low.endswith(".xlsx") else zip_rows(path) if low.endswith(".zip") else csv_rows(path)
+            if low.startswith("climdiv-"):  # NOAA fixed-width file, no header line
+                with open(path, encoding="latin-1") as raw:
+                    rows = sum(1 for ln in raw if ln.strip())
+            else:
+                rows = xlsx_rows(path) if low.endswith(".xlsx") else zip_rows(path) if low.endswith(".zip") else csv_rows(path)
             row = dict(file_name=name, url=url, pulled_at_utc=when,
                        size_bytes=os.path.getsize(path), sha256=sha256(path), row_count=rows)
             w.writerow(row)

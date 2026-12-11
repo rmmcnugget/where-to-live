@@ -1,7 +1,7 @@
-"""Where should a finance graduate live? An alien relocation office.
+"""Where should a finance alien live? An alien relocation office.
 
-The visitor answers a short alien-themed quiz. Every answer gives one point
-to one factor; a factor's weight is the number of points it collected.
+The visitor answers a short quiz (multiple choice, a ranking and importance ratings).
+Each answer gives points to factors; a factor's weight is the number of points it collected.
 The fit score is the weighted average of each county's percentile scores.
 
 Run on your laptop with:  streamlit run app.py
@@ -20,6 +20,10 @@ from ui_fx import console_strip, story_intro, ufo_meter
 
 DATA = Path(__file__).parent / "data" / "county_table.csv"
 GEO = Path(__file__).parent / "data" / "counties_geo.json"
+WEATHER = Path(__file__).parent / "data" / "weather_monthly.csv"
+RENT_HISTORY = Path(__file__).parent / "data" / "rent_history.csv"
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+MONTH_LABELS = [m.capitalize() for m in MONTHS]
 
 # One entry per factor: column, plain label, unit, direction, source.
 # "lower" means a smaller value is better, "higher" means a larger one is.
@@ -34,47 +38,52 @@ FACTORS = {
                    better="lower", source="Census county gazetteer, 2025"),
 }
 
-# The quiz. Each answer gives one point to the factor named after it.
-# Questions marked needs_family are skipped when the visitor has no family on Earth.
+# The quiz mixes three kinds of questions:
+#   "choice": each answer gives 1 point to the factor named after it.
+#   "rank":   the visitor puts the factors in order; last place gets 0 points, and each place
+#             higher gets 1 more (with four factors: 3, 2, 1, 0).
+#   "scale":  the visitor rates every factor: Not important 0, Somewhat 1, Very 2, Essential 3 points.
+# Questions and answers about family are skipped when the visitor has no family to be near.
+IMPORTANCE = ["Not important", "Somewhat important", "Very important", "Essential"]
 QUESTIONS = [
-    dict(q="Your mothership's fuel budget is tight. Where do the credits go first?", answers=[
-        ("The cheapest landing pad on the planet", "rent"),
-        ("Wherever the hiring beacons are blinking", "jobs"),
-        ("Near the smartest life forms we can find", "edu"),
-        ("Within range of the elders' home base", "family"),
-    ]),
-    dict(q="An Earthling landlord offers a huge pod for very little gold, but the area's job signals are faint. You...", answers=[
-        ("Take the pod. Credits are credits.", "rent"),
-        ("Decline. I go where careers are growing.", "jobs"),
-    ]),
-    dict(q="The holiday cycle arrives, and the elders expect you at the feast.", needs_family=True, answers=[
-        ("I'll be there in an hour, every single time.", "family"),
-        ("They can send a hologram. I'd rather have cheaper rent.", "rent"),
-    ]),
-    dict(q="You need a co-pilot for a late-night spreadsheet mission. Where do you find one?", answers=[
-        ("In a town full of over-educated Earthlings", "edu"),
-        ("At a fast-growing firm on a hiring spree", "jobs"),
-    ]),
-    dict(q="Choose your neighbors.", answers=[
-        ("Professors and engineers who debate black holes", "edu"),
-        ("Anyone at all, as long as the rent stays low", "rent"),
-        ("My own family, a short drive away", "family"),
-    ]),
-    dict(q="Your probe finds a booming town where new jobs appear daily, but it is far from your family.", needs_family=True, answers=[
-        ("Launch immediately.", "jobs"),
-        ("Stay within range of the home signal.", "family"),
-    ]),
-    dict(q="With your first Earth paycheck, you most want to...", answers=[
-        ("Stack credits by keeping rent low", "rent"),
-        ("Keep learning, surrounded by learners", "edu"),
-        ("Climb the career ladder at warp speed", "jobs"),
-    ]),
-    dict(q="Final transmission. What would make you phone home in despair?", answers=[
-        ("Paying half my salary in rent", "rent"),
-        ("A job market going nowhere", "jobs"),
-        ("Being light-years from my family", "family"),
-        ("Nobody nearby to talk finance with", "edu"),
-    ]),
+    dict(kind="choice", zib="Zib's scanners need a starting point.",
+         q="Which ONE of these matters most to you when choosing where to live?", answers=[
+             ("Low rent", "rent"),
+             ("Strong job growth in the area", "jobs"),
+             ("Neighbors with a college education", "edu"),
+             ("Living close to my family", "family"),
+         ]),
+    dict(kind="choice", zib="Zib has seen both on Earth TV and still can't decide.",
+         q="You're choosing between two cities. Which would you pick?", answers=[
+             ("City A: rent is cheap, but local job growth is slow", "rent"),
+             ("City B: rent is higher, but local jobs are growing fast", "jobs"),
+         ]),
+    dict(kind="rank", zib="Zib's computer only understands neat lists.",
+         q="Rank these factors from most important to least important."),
+    dict(kind="choice", family=True, zib="Zib's mother lives 40 light-years away. He gets it.",
+         q="Would you live farther from your family to pay less rent?", answers=[
+             ("Yes, lower rent is worth the extra distance", "rent"),
+             ("No, I'd pay more to stay close to family", "family"),
+         ]),
+    dict(kind="choice", zib="Zib wants someone nearby to talk spreadsheets with.",
+         q="Which neighborhood sounds better to you?", answers=[
+             ("Lots of college-educated neighbors, but higher rent", "edu"),
+             ("Fewer college-educated neighbors, but lower rent", "rent"),
+         ]),
+    dict(kind="scale", zib="Fine-tune Zib's scanners: one dial per factor.",
+         q="How important is each factor to you?"),
+    dict(kind="choice", family=True, zib="Zib moved 40 light-years for a job. He has opinions.",
+         q="A great job offer comes up 1,000 miles from your family. Would you take it?", answers=[
+             ("Yes, career growth comes first", "jobs"),
+             ("No, I'd look for a job closer to home", "family"),
+         ]),
+    dict(kind="choice", zib="Last question before Zib fires up the engines.",
+         q="Which of these would bother you the most?", answers=[
+             ("Spending a big share of my paycheck on rent", "rent"),
+             ("Living where good jobs are hard to find", "jobs"),
+             ("Being far away from my family", "family"),
+             ("Having few neighbors who went to college", "edu"),
+         ]),
 ]
 
 PERSONAS = {
@@ -140,6 +149,8 @@ div.stButton > button:disabled { border-color: #2C3A6B; color: #6B739C; box-shad
 [data-testid="stMetricValue"] { font-family: 'Press Start 2P', monospace; color: #7CFF6B; }
 [data-testid="stExpander"] details { border: 3px solid #C9A8FF; border-radius: 0; }
 iframe { border: none; }
+/* the ranking question must be clicked in order, so hide the menu's built-in 'Select all' */
+[data-key="__select_all__"] { display: none !important; }
 
 /* the spaceship viewport around the map */
 .st-key-viewport {
@@ -165,6 +176,7 @@ iframe { border: none; }
 .weightrow { margin: 0.55rem 0; font-size: 1.25rem; }
 .weightrow .top { display: flex; justify-content: space-between; margin-bottom: 0.2rem; }
 .weighttrack { background: #0F1633; border: 2px solid #2C3A6B; width: 100%; }
+.weightparts { font-size: 1.05rem; color: #8C93B8; margin-top: 0.1rem; }
 </style>
 """,
     unsafe_allow_html=True,
@@ -195,7 +207,7 @@ def percentile_score(values, better):
 def quiz_questions():
     """The questions this visitor sees, which depends on whether they have family on Earth."""
     if st.session_state.family_fips is None:
-        return [q for q in QUESTIONS if not q.get("needs_family")]
+        return [q for q in QUESTIONS if not q.get("family")]
     return QUESTIONS
 
 
@@ -213,6 +225,32 @@ def restart(story=False):
 def load_geo():
     with open(GEO, encoding="utf-8") as f:
         return json.load(f)
+
+
+@st.cache_data
+def load_weather():
+    return pd.read_csv(WEATHER, dtype={"fips": str})
+
+
+@st.cache_data
+def load_rent_history():
+    return pd.read_csv(RENT_HISTORY, dtype={"fips": str})
+
+
+def tally(answers, keys):
+    """Points per factor from the answers, kept apart by question type so the page can show them."""
+    parts = {k: {"choice": 0, "rank": 0, "scale": 0} for k in keys}
+    for a in answers:
+        if a["kind"] == "choice":
+            parts[a["factor"]]["choice"] += 1
+        elif a["kind"] == "rank":
+            n = len(a["order"])
+            for i, k in enumerate(a["order"]):
+                parts[k]["rank"] += n - 1 - i
+        else:
+            for k, v in a["values"].items():
+                parts[k]["scale"] += v
+    return parts
 
 
 MAP_COLORS = [[0, "#14361d"], [1, "#7CFF6B"]]
@@ -308,7 +346,11 @@ def how_it_works(counties):
     pr = counties[counties["state"] == "PR"]
     extreme = counties[counties["job_growth_pct"].abs() > 50]
     top_job = counties.loc[counties["job_growth_pct"].idxmax()]
-    offered = {k: sum(any(f == k for _, f in q["answers"]) for q in QUESTIONS) for k in FACTORS}
+    choice_qs = [q for q in QUESTIONS if q["kind"] == "choice"]
+    offered = {k: sum(any(f == k for _, f in q["answers"]) for q in choice_qs) for k in FACTORS}
+    no_family = [q for q in QUESTIONS if not q.get("family")]
+    wx, rh = load_weather(), load_rent_history()
+    wx_missing = counties[~counties["fips"].isin(wx["fips"])]["state"].value_counts()
 
     st.subheader("How this works")
     st.markdown(
@@ -330,15 +372,33 @@ factor below was downloaded from its source and joined to that list by the 5-dig
          "family's county, in miles", "closer", "Census Bureau county gazetteer, 2025", f"{n:,}"],
     ], columns=["Factor", "What it measures", "Better when", "Source and date", "Counties with a value"])
     st.dataframe(table, hide_index=True, width="stretch")
+    st.markdown(
+        f"""
+**Extra data on the comparison and map tabs** (shown for comparison only; it does not change the fit score):
+- **Weather:** average temperature of each month over 2015 to 2024, from NOAA's nClimDiv county
+  temperature file (version dated December 7, 2026). NOAA numbers states in its own alphabetical order
+  (Arkansas is 03, but 05 in Census codes), so each NOAA state code was translated to the Census code
+  before joining. {len(wx):,} of {n:,} counties have a value.
+- **Rent over time:** Zillow's typical monthly rent for every month from January 2015 to September 2026,
+  for the {len(rh):,} counties Zillow covers.
+- **Map outlines:** Census Bureau 2025 cartographic boundary file for counties (1:20,000,000 scale).
+"""
+    )
 
     st.markdown(
         f"""
-**How your answers become weights.** The quiz has {len(QUESTIONS)} trade-off questions
-({sum(not q.get('needs_family') for q in QUESTIONS)} if you have no family on this planet, because
-the two family questions are skipped and family answers are hidden). Every answer gives **one point**
-to one factor. A factor's **weight is its number of points**, and its share of the fit score is its
-points divided by all your points. A factor with 0 points is left out of the ranking. The results
-screen shows every factor's points and share.
+**How your answers become weights.** The quiz has {len(QUESTIONS)} questions ({len(no_family)} if you
+have no family to be near, because the family questions and family answers are skipped). There are
+three kinds, and each gives points to factors:
+- **Multiple choice** ({len(choice_qs)} questions): your answer gives **1 point** to the factor it names.
+- **Ranking** (1 question): you put the factors in order. Last place gets 0 points and each place higher
+  gets 1 more, so with four factors the order is worth **3, 2, 1 and 0** points (with three: 2, 1, 0).
+- **Importance ratings** (1 question): you rate each factor. *Not important* = 0, *Somewhat important*
+  = 1, *Very important* = 2 and *Essential* = 3 points.
+
+A factor's **weight is the total of its points** from all three kinds, and its share of the fit score is
+its points divided by all your points. A factor with 0 points is left out of the ranking. The results
+screen shows every factor's points, split into choices, ranking and importance, and its share.
 
 **How the fit score is computed.**
 1. Keep only the counties that have a value on every factor with a weight above 0.
@@ -384,9 +444,13 @@ Its fit score is (3 × {b['score_rent']:.1f} + 2 × {b['score_jobs']:.1f} + 1 ×
 - **The data years differ:** rent is from September 2026, job growth covers 2018 to 2023, and the
   2025 education figures come from survey data collected in earlier years.
 - **Distance is a straight line** between county center points, not driving distance or time.
-- **The quiz is not perfectly balanced.** Rent and job growth each appear as an answer in
-  {offered['rent']} and {offered['jobs']} questions, education in {offered['edu']} and family in
-  {offered['family']}, so a visitor who answers at random leans slightly toward rent and jobs.
+- **The multiple-choice questions are not perfectly balanced.** Rent appears as an answer in
+  {offered['rent']} of them, job growth in {offered['jobs']}, education in {offered['edu']} and family in
+  {offered['family']}, so a visitor who answers at random leans toward rent. The ranking and importance
+  questions treat every factor the same way.
+- **Weather is missing for {n - len(wx):,} counties:** {", ".join(f"{st_} ({c})" for st_, c in wx_missing.items())}.
+  NOAA does not cover Puerto Rico and still reports Connecticut by its 8 old counties, which do not match
+  the 9 planning regions in the 2025 codes.
 - **Connecticut** uses its 9 planning regions as county equivalents in the 2025 codes; all three
   sources report values for them.
 """
@@ -399,7 +463,7 @@ if "step" not in st.session_state:
 
 # ---------- header ----------
 st.markdown('<div class="tag">XENO-RELOCATION OFFICE · EARTH DIVISION</div>', unsafe_allow_html=True)
-st.title("Where should a finance graduate live?")
+st.title("Where should a finance alien live?")
 
 questions = quiz_questions() if st.session_state.step > 0 else QUESTIONS
 total_steps = len(questions) + 1  # family question plus the trade-off questions
@@ -486,17 +550,55 @@ elif step == 0:
     with st.expander("📖  How this works: the data, the weights, the fit score and the caveats"):
         how_it_works(counties)
 
-# ---------- steps 1..n: the trade-off questions ----------
+# ---------- steps 1..n: the questions ----------
 elif step <= len(questions):
     item = questions[step - 1]
+    keys_now = ["rent", "jobs", "edu"] + (["family"] if st.session_state.family_fips else [])
     st.iframe(ufo_meter(step, len(questions), "dodge"), height=300)
+    st.markdown(f'<div class="probe-count">👽 ZIB ASKS · QUESTION {step} OF {len(questions)}</div>',
+                unsafe_allow_html=True)
     st.markdown(f'<div class="question" id="q{step}">{item["q"]}</div>', unsafe_allow_html=True)
-    choices = [(t, f) for t, f in item["answers"] if f != "family" or st.session_state.family_fips]
-    for i, (text, factor) in enumerate(choices):
-        if st.button(text, key=f"s{step}a{i}", width="stretch"):
-            st.session_state.answers.append(factor)
-            st.session_state.step += 1
-            st.rerun()
+    st.caption(item["zib"])
+
+    def answer(entry):
+        st.session_state.answers.append(entry)
+        st.session_state.step += 1
+        st.rerun()
+
+    if item["kind"] == "choice":
+        choices = [(t, f) for t, f in item["answers"] if f in keys_now]
+        for i, (text, factor) in enumerate(choices):
+            if st.button(text, key=f"s{step}a{i}", width="stretch"):
+                answer(dict(kind="choice", factor=factor))
+
+    elif item["kind"] == "rank":
+        n = len(keys_now)
+        order = st.multiselect(
+            "Click the factors in order: your most important factor first, your least important last.",
+            keys_now, format_func=lambda k: FACTORS[k]["label"], key=f"rank{step}",
+            placeholder="Click your #1 factor...",
+        )
+        if order:
+            st.markdown("  \n".join(
+                f"**#{i + 1}** {FACTORS[k]['label']} → {n - 1 - i} point{'s' if n - 1 - i != 1 else ''}"
+                for i, k in enumerate(order)))
+        if st.button("✅  Confirm my ranking", key=f"rank_ok{step}", disabled=len(order) != n, width="stretch"):
+            answer(dict(kind="rank", order=list(order)))
+        if len(order) != n:
+            st.caption(f"Pick all {n} factors to continue ({len(order)} of {n} so far).")
+
+    else:  # scale
+        values = {}
+        cols = st.columns(len(keys_now))
+        for col, k in zip(cols, keys_now):
+            with col:
+                level = st.select_slider(FACTORS[k]["label"], IMPORTANCE, value="Somewhat important",
+                                         key=f"scale{step}{k}")
+                values[k] = IMPORTANCE.index(level)
+                st.caption(f"→ {values[k]} point{'s' if values[k] != 1 else ''}")
+        if st.button("✅  Confirm these ratings", key=f"scale_ok{step}", width="stretch"):
+            answer(dict(kind="scale", values=values))
+
     st.write("")
     if st.button("⬅  Back", key=f"back{step}"):
         if st.session_state.answers and step > 1:
@@ -517,9 +619,17 @@ else:
 
     family_fips = st.session_state.family_fips
     keys = ["rent", "jobs", "edu"] + (["family"] if family_fips else [])
-    points = {k: st.session_state.answers.count(k) for k in keys}
+    parts = tally(st.session_state.answers, keys)
+    points = {k: sum(parts[k].values()) for k in keys}
     active = {k: p for k, p in points.items() if p > 0}
     total = sum(active.values())
+    if total == 0:
+        st.warning("Every factor ended up with 0 points, so there is nothing to rank. Retake the quiz "
+                   "and give at least one factor some importance.")
+        if st.button("🔄  Retake the quiz"):
+            restart()
+            st.rerun()
+        st.stop()
 
     top = max(points, key=points.get)
     name, line = PERSONAS[top]
@@ -548,24 +658,28 @@ else:
         left, right = st.columns([1, 1.6], gap="large")
         with left:
             st.subheader("Your weights")
-            st.caption("Each answer gave one point to one factor. A factor's weight is its points; "
-                       "its share of the fit score is its points divided by all points.")
+            st.caption("A factor's weight is the total points your answers gave it: multiple choice + "
+                       "ranking + importance ratings. Its share of the fit score is its points divided "
+                       "by all points.")
             rows = []
             for key in keys:
                 f = FACTORS[key]
                 p = points[key]
                 share = p / total * 100
+                pc = parts[key]
                 rows.append(
                     f'<div class="weightrow"><div class="top"><span>{f["label"]}</span>'
                     f"<span>{p} pt{'s' if p != 1 else ''} · {share:.1f}%</span></div>"
                     f'<div class="weighttrack"><div class="weightbar" style="width:{max(share, 1):.1f}%; '
-                    f'opacity:{1 if p else 0.25}"></div></div></div>'
+                    f'opacity:{1 if p else 0.25}"></div></div>'
+                    f'<div class="weightparts">choices {pc["choice"]} + ranking {pc["rank"]} + '
+                    f'importance {pc["scale"]}</div></div>'
                 )
             st.markdown("".join(rows), unsafe_allow_html=True)
             if home is not None:
-                st.caption(f"Home signal: {home['county']}, {home['state']}.")
+                st.caption(f"Family's county: {home['county']}, {home['state']}.")
             st.write("")
-            if st.button("🔄  Retake the probe"):
+            if st.button("🔄  Retake the quiz"):
                 restart()
                 st.rerun()
 
@@ -574,8 +688,8 @@ else:
             left_out = len(data) - len(pool)
             st.markdown(
                 f'<div class="transmission">Scanned <b>{len(pool):,}</b> of {len(data):,} counties. '
-                f"{left_out:,} were left out because our sensors have no reading for at least one "
-                f"factor in your weights (most often rent, which Zillow reports for only 1,358 counties).</div>",
+                f"{left_out:,} were left out because they have no value for at least one factor in your "
+                f"weights (most often rent, which Zillow reports for only 1,358 counties).</div>",
                 unsafe_allow_html=True,
             )
             st.write("")
@@ -627,68 +741,173 @@ else:
         b_name = c2.selectbox("Second county", options, index=min(1, len(options) - 1), key="cmp_b")
         a = pool[pool["place"] == a_name].iloc[0]
         b = pool[pool["place"] == b_name].iloc[0]
-        same = a_name == b_name
-        if same:
+        if a_name == b_name:
             st.info("You picked the same county twice. Choose a different second county.")
-
-        if not same:
+        else:
             m1, m2 = st.columns(2)
             m1.metric(f"{a_name} · fit score (rank #{a['rank']:,} of {len(pool):,})", f"{a['fit']:.1f}")
             m2.metric(f"{b_name} · fit score (rank #{b['rank']:,} of {len(pool):,})", f"{b['fit']:.1f}")
 
-            rows = []
+            rows, wins = [], {a_name: 0, b_name: 0}
             for key in keys:
                 f = FACTORS[key]
                 va, vb = a[f["col"]], b[f["col"]]
-                if pd.isna(va) or pd.isna(vb) or va == vb:
-                    winner = "Tie" if va == vb else "—"
+                if pd.isna(va) or pd.isna(vb):
+                    winner = "—"
+                elif va == vb:
+                    winner = "Tie"
                 else:
-                    a_wins = va < vb if f["better"] == "lower" else va > vb
-                    winner = a_name if a_wins else b_name
-                better = {"lower": "lower", "higher": "higher"}[f["better"]]
-                if key == "family":
-                    better = "closer"
-                rows.append([f["label"], f"{points[key]} pt{'s' if points[key] != 1 else ''}", fmt(key, va), fmt(key, vb), better, winner])
+                    winner = a_name if (va < vb if f["better"] == "lower" else va > vb) else b_name
+                    if key in active:
+                        wins[winner] += 1
+                better = "closer" if key == "family" else f["better"]
+                rows.append([f["label"], f"{points[key]} pt{'s' if points[key] != 1 else ''}",
+                             fmt(key, va), fmt(key, vb), better, winner])
+            st.markdown(
+                f'<div class="transmission"><b>SCOREBOARD</b> on the factors you weighted: '
+                f"{a_name} wins <b>{wins[a_name]}</b>, {b_name} wins <b>{wins[b_name]}</b>.</div>",
+                unsafe_allow_html=True,
+            )
+            st.write("")
             st.dataframe(
                 pd.DataFrame(rows, columns=["Factor", "Your weight", a_name, b_name, "Better when", "Winner"]),
                 hide_index=True, width="stretch",
             )
 
-            fig = go.Figure()
+            # chart 1: who wins on each factor
             labels = [FACTORS[k]["label"] for k in active]
-            fig.add_bar(x=labels, y=[a[f"score_{k}"] for k in active], name=a_name, marker_color="#7CFF6B",
-                        hovertemplate="%{x}: %{y:.1f}<extra>" + a_name + "</extra>")
-            fig.add_bar(x=labels, y=[b[f"score_{k}"] for k in active], name=b_name, marker_color="#C9A8FF",
-                        hovertemplate="%{x}: %{y:.1f}<extra>" + b_name + "</extra>")
-            fig.update_layout(barmode="group", title="Percentile score on each factor you weighted",
-                              yaxis_title="Percentile score (0 to 100, 100 = best)", xaxis_title="")
-            fig.update_yaxes(range=[0, 100])
-            st.plotly_chart(style_fig(fig, 400), width="stretch")
+            diffs = [a[f"score_{k}"] - b[f"score_{k}"] for k in active]
+            fig = go.Figure(go.Bar(
+                y=labels, x=diffs, orientation="h",
+                marker_color=["#7CFF6B" if d > 0 else "#C9A8FF" for d in diffs],
+                text=[f"{a_name} by {d:.0f}" if d > 0 else (f"{b_name} by {-d:.0f}" if d < 0 else "Tie")
+                      for d in diffs],
+                textposition="auto", hovertemplate="%{y}: %{text}<extra></extra>",
+            ))
+            fig.add_vline(x=0, line_color="#E4F5E6", line_width=1)
+            fig.update_layout(title="Who wins on each factor (lead in percentile score)",
+                              xaxis_title=f"◀ {b_name} ahead · points of percentile score · {a_name} ahead ▶",
+                              yaxis_title="", showlegend=False)
+            fig.update_xaxes(range=[-100, 100])
+            st.plotly_chart(style_fig(fig, 340), width="stretch")
+
+            # chart 2 and 3: rent over time and weather
+            r1, r2 = st.columns(2)
+            with r1:
+                hist = load_rent_history()
+                fig = go.Figure()
+                for c, color in ((a, "#7CFF6B"), (b, "#C9A8FF")):
+                    row = hist[hist["fips"] == c["fips"]]
+                    if len(row):
+                        s = row.drop(columns="fips").iloc[0]
+                        fig.add_scatter(x=pd.to_datetime(s.index), y=s.values, mode="lines", name=c["place"],
+                                        line=dict(color=color, width=3, shape="hv"),
+                                        hovertemplate="%{x|%b %Y}: $%{y:,.0f}<extra>" + c["place"] + "</extra>")
+                fig.update_layout(title="Typical monthly rent over time", yaxis_title="Rent ($ per month)",
+                                  xaxis_title="Month (Zillow, Jan 2015 to Sep 2026)")
+                st.plotly_chart(style_fig(fig, 380), width="stretch")
+                starts = []
+                for c in (a, b):
+                    row = hist[hist["fips"] == c["fips"]].drop(columns="fips")
+                    first = row.iloc[0].first_valid_index() if len(row) else None
+                    starts.append(f"{c['place']}: no Zillow rent history" if first is None else
+                                  f"{c['place']}: tracked since {pd.Timestamp(first):%B %Y}")
+                st.caption(" · ".join(starts) + ". A line starts when Zillow began reporting that county.")
+            with r2:
+                wx = load_weather()
+                fig = go.Figure()
+                fig.add_hrect(y0=60, y1=80, fillcolor="#7CFF6B", opacity=0.07, line_width=0,
+                              annotation_text="60 to 80 °F", annotation_position="top left")
+                summary = []
+                for c, color in ((a, "#7CFF6B"), (b, "#C9A8FF")):
+                    row = wx[wx["fips"] == c["fips"]]
+                    if len(row):
+                        temps = row[MONTHS].iloc[0]
+                        fig.add_scatter(x=MONTH_LABELS, y=temps.values, mode="lines+markers", name=c["place"],
+                                        line=dict(color=color, width=3), marker=dict(symbol="square", size=8),
+                                        hovertemplate="%{x}: %{y:.1f} °F<extra>" + c["place"] + "</extra>")
+                        summary.append(f"{c['place']}: {temps.mean():.1f} °F average, "
+                                       f"{temps.max():.1f} °F in {MONTH_LABELS[temps.values.argmax()]}, "
+                                       f"{temps.min():.1f} °F in {MONTH_LABELS[temps.values.argmin()]}")
+                    else:
+                        summary.append(f"{c['place']}: no NOAA temperature data")
+                fig.update_layout(title="Average temperature by month, 2015 to 2024",
+                                  yaxis_title="Average temperature (°F)", xaxis_title="Month (NOAA)")
+                st.plotly_chart(style_fig(fig, 380), width="stretch")
+                st.caption(" · ".join(summary) + ". The shaded band marks 60 to 80 °F for reference.")
+            st.caption("Rent history and weather are shown for comparison only; they do not change the fit score.")
 
     # ----- map -----
     with tab_map:
-        st.subheader("Where your top 25 counties are")
-        top25 = pool.head(25)
+        st.subheader("Fit score across the country")
+        geo = load_geo()["features"]
+        ranked_ids = set(pool["fips"])
+        feats_ranked = {"type": "FeatureCollection", "features": [f for f in geo if f["id"] in ranked_ids]}
+        feats_other = {"type": "FeatureCollection", "features": [f for f in geo if f["id"] not in ranked_ids]}
+        top3 = pool.head(3)
+        feats_top3 = {"type": "FeatureCollection", "features": [f for f in geo if f["id"] in set(top3["fips"])]}
+        other = data[~data["fips"].isin(ranked_ids)]
+
         fig = go.Figure()
-        fig.add_scattergeo(
-            lat=top25["lat"], lon=top25["lon"], mode="markers",
-            marker=dict(size=top25["fit"] / 5 + 4, color=top25["fit"], cmin=top25["fit"].min(), cmax=100,
-                        colorscale=[[0, "#C9A8FF"], [1, "#7CFF6B"]], line=dict(width=1, color="#05060F"),
-                        colorbar=dict(title="Fit score")),
-            text=top25["rank"].astype(str) + ". " + top25["place"] + "<br>Fit score " + top25["fit"].round(1).astype(str),
-            hoverinfo="text", name="Top 25 counties",
+        fig.add_choropleth(
+            geojson=feats_other, featureidkey="id", locations=other["fips"], z=[0] * len(other),
+            colorscale=[[0, "#1B2233"], [1, "#1B2233"]], showscale=False, marker_line_color="#2C3A6B",
+            marker_line_width=0.3, name="Not ranked (missing data)", showlegend=True,
+            text=other["county"] + ", " + other["state"],
+            hovertemplate="%{text}<br>Not ranked: no value for a factor you weighted<extra></extra>",
         )
+        custom = np.stack([pool["place"], pool["rank"].astype(str),
+                           pool["rent_sep2026"].map(lambda v: fmt("rent", v)),
+                           pool["job_growth_pct"].map(lambda v: fmt("jobs", v)),
+                           pool["some_college_pct"].map(lambda v: fmt("edu", v))], axis=-1)
+        fig.add_choropleth(
+            geojson=feats_ranked, featureidkey="id", locations=pool["fips"], z=pool["fit"],
+            zmin=float(pool["fit"].min()), zmax=float(pool["fit"].max()),
+            colorscale=[[0, "#0B2A14"], [0.5, "#2F7A2A"], [1, "#B6FF9E"]], marker_line_color="#05060F",
+            marker_line_width=0.3, customdata=custom, name="Ranked counties",
+            colorbar=dict(title=dict(text="Fit score"), thickness=12, len=0.55, x=1.0),
+            hovertemplate=("<b>%{customdata[0]}</b><br>Rank #%{customdata[1]} · fit score %{z:.1f}"
+                           "<br>Rent: %{customdata[2]}<br>Job growth: %{customdata[3]}"
+                           "<br>Some college: %{customdata[4]}<extra></extra>"),
+        )
+        fig.add_choropleth(
+            geojson=feats_top3, featureidkey="id", locations=top3["fips"], z=[1] * len(top3),
+            colorscale=[[0, "rgba(0,0,0,0)"], [1, "rgba(0,0,0,0)"]], showscale=False,
+            marker_line_color="#FFB86B", marker_line_width=3, hoverinfo="skip", showlegend=False,
+        )
+        fig.add_scattergeo(  # legend entry only: an amber outlined square for the top 3
+            lat=[None], lon=[None], mode="markers", name="Your top 3 (amber outline)",
+            marker=dict(size=12, symbol="square-open", color="#FFB86B", line=dict(width=3)),
+        )
+        top25 = pool.head(25)
+        fig.add_scattergeo(
+            lat=top25["lat"], lon=top25["lon"], mode="markers", name="Top 25 (white squares)",
+            marker=dict(size=7, color="#FFFFFF", symbol="square", line=dict(width=1, color="#05060F")),
+            text="#" + top25["rank"].astype(str) + " " + top25["place"] + " · fit " + top25["fit"].round(1).astype(str),
+            hoverinfo="text",
+        )
+        best = pool.iloc[0]
+        fig.add_scattergeo(lat=[best["lat"]], lon=[best["lon"]], mode="text", text=["🚩"],
+                           textfont=dict(size=26), textposition="top right", name=f"#1 pick: {best['place']}",
+                           hovertext=[f"#1 {best['place']} · fit {best['fit']:.1f}"], hoverinfo="text")
         if home is not None:
-            fig.add_scattergeo(lat=[home["lat"]], lon=[home["lon"]], mode="markers+text",
-                               marker=dict(size=16, symbol="star", color="#FFB86B"),
-                               text=["Home signal"], textposition="top center", hoverinfo="text",
-                               name="Your family's county")
-        fig.update_geos(scope="usa", bgcolor="rgba(0,0,0,0)", landcolor="#0F1633", lakecolor="#05060F",
-                        subunitcolor="#2c3a6b", showlakes=True)
-        fig.update_layout(title="Top 25 counties by fit score (bigger and greener = better fit)")
-        st.plotly_chart(style_fig(fig, 520), width="stretch")
-        st.caption("Each dot is a county's center point. Alaska, Hawaii and Puerto Rico appear only if "
-                   "they reach your top 25.")
+            fig.add_scattergeo(lat=[home["lat"]], lon=[home["lon"]], mode="markers",
+                               marker=dict(size=15, symbol="star", color="#FF6BD6", line=dict(width=1, color="#05060F")),
+                               name="Your family's county", hovertext=[f"Family: {home['county']}, {home['state']}"],
+                               hoverinfo="text")
+        fig.update_geos(scope="usa", bgcolor="rgba(0,0,0,0)", showland=True, landcolor="#1B2233",
+                        showlakes=True, lakecolor="#05060F", subunitcolor="#3A4675", subunitwidth=1)
+        fig.update_layout(title="Every county, shaded by how well it fits you",
+                          legend=dict(orientation="h", yanchor="top", y=-0.02, x=0))
+        style_fig(fig, 640).update_layout(legend=dict(orientation="h", yanchor="top", y=-0.02, x=0))
+        st.plotly_chart(fig, width="stretch")
+        st.caption(
+            f"Each of the {len(pool):,} ranked counties is shaded by its fit score: the brighter the green, "
+            f"the better it fits your answers. Amber outlines mark your top three, the flag marks your #1 "
+            f"({best['place']}), and white squares mark your top 25. Dark gray counties are not ranked "
+            f"because they have no value for at least one factor you weighted, usually rent. "
+            f"Hover over any county for its numbers."
+        )
 
     # ----- methodology -----
     with tab_how:
