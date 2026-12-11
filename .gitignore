@@ -13,3 +13,15 @@ __pycache__/
 # Secrets, just in case
 .env
 .streamlit/secrets.toml
+
+# Class exercises, kept on this laptop only
+scripts/inspect_hmda.py
+
+# Class exercises, kept on this laptop only
+scripts/inspect_popest.py
+
+# Class exercises, kept on this laptop only
+scripts/make_hunt_sample.py
+
+# Class exercises, kept on this laptop only
+scripts/make_join_warmup.py
